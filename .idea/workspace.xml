@@ -5,11 +5,10 @@
   </component>
   <component name="ChangeListManager">
     <list default="true" id="ad13557a-bc40-4667-a076-b3f5c03cd602" name="Changes" comment="">
+      <change afterPath="$PROJECT_DIR$/demostradores/DashboardG3.py" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/.idea/DronLink.iml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/DronLink.iml" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/.idea/misc.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/misc.xml" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/dronLink/modules/dron_nav.py" beforeDir="false" afterPath="$PROJECT_DIR$/dronLink/modules/dron_nav.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/dronLink/tests/test_distance.py" beforeDir="false" afterPath="$PROJECT_DIR$/dronLink/tests/test_distance.py" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
@@ -26,6 +25,10 @@
   <component name="Git.Settings">
     <option name="RECENT_GIT_ROOT_PATH" value="$PROJECT_DIR$" />
   </component>
+  <component name="McpProjectServerCommands">
+    <commands />
+    <urls />
+  </component>
   <component name="ProjectColorInfo">{
   &quot;associatedIndex&quot;: 2
 }</component>
@@ -34,71 +37,84 @@
     <option name="hideEmptyMiddlePackages" value="true" />
     <option name="showLibraryContents" value="true" />
   </component>
-  <component name="PropertiesComponent">{
-  &quot;keyToString&quot;: {
-    &quot;ModuleVcsDetector.initialDetectionPerformed&quot;: &quot;true&quot;,
-    &quot;Python.DahboardDirecto.executor&quot;: &quot;Run&quot;,
-    &quot;Python.DashboardSwarm.executor&quot;: &quot;Run&quot;,
-    &quot;Python.DashboardVueloInteriores.executor&quot;: &quot;Run&quot;,
-    &quot;Python.arduino.executor&quot;: &quot;Run&quot;,
-    &quot;Python.camino.executor&quot;: &quot;Run&quot;,
-    &quot;Python.caminoDeepSeek.executor&quot;: &quot;Run&quot;,
-    &quot;Python.caminoDeepSeek2.executor&quot;: &quot;Run&quot;,
-    &quot;Python.dron_RTL_Land.executor&quot;: &quot;Run&quot;,
-    &quot;Python.dron_connect.executor&quot;: &quot;Run&quot;,
-    &quot;Python.dron_heading.executor&quot;: &quot;Run&quot;,
-    &quot;Python.dron_minAltitude.executor&quot;: &quot;Run&quot;,
-    &quot;Python.dron_move.executor&quot;: &quot;Run&quot;,
-    &quot;Python.joystickTelclado.executor&quot;: &quot;Run&quot;,
-    &quot;Python.pid.executor&quot;: &quot;Run&quot;,
-    &quot;Python.proxy.executor&quot;: &quot;Run&quot;,
-    &quot;Python.proxyDeep.executor&quot;: &quot;Run&quot;,
-    &quot;Python.prueba.executor&quot;: &quot;Run&quot;,
-    &quot;Python.prueba2.executor&quot;: &quot;Run&quot;,
-    &quot;Python.pruebaBateria.executor&quot;: &quot;Run&quot;,
-    &quot;Python.pruebaDetectarBrench.executor&quot;: &quot;Run&quot;,
-    &quot;Python.pruebaGPU.executor&quot;: &quot;Run&quot;,
-    &quot;Python.pruebaImagen.executor&quot;: &quot;Run&quot;,
-    &quot;Python.pruebaMapa.executor&quot;: &quot;Run&quot;,
-    &quot;Python.pruebaTorch.executor&quot;: &quot;Run&quot;,
-    &quot;Python.pruebaYaw.executor&quot;: &quot;Run&quot;,
-    &quot;Python.receiver.executor&quot;: &quot;Run&quot;,
-    &quot;Python.receiverWebRTC.executor&quot;: &quot;Run&quot;,
-    &quot;Python.sender.executor&quot;: &quot;Run&quot;,
-    &quot;Python.senderWebRTC.executor&quot;: &quot;Run&quot;,
-    &quot;Python.te4st_gotoLocal.executor&quot;: &quot;Run&quot;,
-    &quot;Python.testJoystickReal.executor&quot;: &quot;Run&quot;,
-    &quot;Python.test_RC_override.executor&quot;: &quot;Run&quot;,
-    &quot;Python.test_broker.executor&quot;: &quot;Run&quot;,
-    &quot;Python.test_distance.executor&quot;: &quot;Run&quot;,
-    &quot;Python.test_gotoGlobal.executor&quot;: &quot;Run&quot;,
-    &quot;Python.test_heading.executor&quot;: &quot;Run&quot;,
-    &quot;Python.test_inDoor.executor&quot;: &quot;Run&quot;,
-    &quot;Python.test_libreria.executor&quot;: &quot;Run&quot;,
-    &quot;Python.test_minAltCheck.executor&quot;: &quot;Run&quot;,
-    &quot;Python.test_mission.executor&quot;: &quot;Run&quot;,
-    &quot;Python.test_mov.executor&quot;: &quot;Run&quot;,
-    &quot;Python.test_nav.executor&quot;: &quot;Run&quot;,
-    &quot;Python.test_rotate.executor&quot;: &quot;Run&quot;,
-    &quot;Python.test_scenario.executor&quot;: &quot;Run&quot;,
-    &quot;Python.test_sensor.executor&quot;: &quot;Run&quot;,
-    &quot;Python.test_telemetry_info.executor&quot;: &quot;Run&quot;,
-    &quot;Python.videoSreamWebRTC.executor&quot;: &quot;Run&quot;,
-    &quot;RunOnceActivity.ShowReadmeOnStart&quot;: &quot;true&quot;,
-    &quot;RunOnceActivity.TerminalTabsStorage.copyFrom.TerminalArrangementManager&quot;: &quot;true&quot;,
-    &quot;RunOnceActivity.git.unshallow&quot;: &quot;true&quot;,
-    &quot;git-widget-placeholder&quot;: &quot;main&quot;,
-    &quot;last_opened_file_path&quot;: &quot;C:/Users/Miguel/Documents/Miguel/DEE/DronLink&quot;,
-    &quot;settings.editor.selected.configurable&quot;: &quot;com.jetbrains.python.configuration.PyActiveSdkModuleConfigurable&quot;
+  <component name="PropertiesComponent"><![CDATA[{
+  "keyToString": {
+    "ModuleVcsDetector.initialDetectionPerformed": "true",
+    "Python.AutopilotService.executor": "Run",
+    "Python.DahboardDirecto.executor": "Run",
+    "Python.DashboardG3.executor": "Run",
+    "Python.DashboardGlobal.executor": "Run",
+    "Python.DashboardSwarm.executor": "Run",
+    "Python.DashboardVueloInteriores.executor": "Run",
+    "Python.JoystickReal.executor": "Run",
+    "Python.JoystickTeclado.executor": "Run",
+    "Python.arduino.executor": "Run",
+    "Python.camino.executor": "Run",
+    "Python.caminoDeepSeek.executor": "Run",
+    "Python.caminoDeepSeek2.executor": "Run",
+    "Python.dron_RTL_Land.executor": "Run",
+    "Python.dron_connect.executor": "Run",
+    "Python.dron_heading.executor": "Run",
+    "Python.dron_minAltitude.executor": "Run",
+    "Python.dron_move.executor": "Run",
+    "Python.joystickTelclado.executor": "Run",
+    "Python.pid.executor": "Run",
+    "Python.proxy.executor": "Run",
+    "Python.proxyDeep.executor": "Run",
+    "Python.prueba.executor": "Run",
+    "Python.prueba2.executor": "Run",
+    "Python.pruebaBateria.executor": "Run",
+    "Python.pruebaDetectarBrench.executor": "Run",
+    "Python.pruebaGPU.executor": "Run",
+    "Python.pruebaImagen.executor": "Run",
+    "Python.pruebaMapa.executor": "Run",
+    "Python.pruebaTorch.executor": "Run",
+    "Python.pruebaYaw.executor": "Run",
+    "Python.receiver.executor": "Run",
+    "Python.receiverWebRTC.executor": "Run",
+    "Python.sender.executor": "Run",
+    "Python.senderWebRTC.executor": "Run",
+    "Python.te4st_gotoLocal.executor": "Run",
+    "Python.testJoystickReal.executor": "Run",
+    "Python.test_RC_override.executor": "Run",
+    "Python.test_broker.executor": "Run",
+    "Python.test_distance.executor": "Run",
+    "Python.test_gotoGlobal.executor": "Run",
+    "Python.test_heading.executor": "Run",
+    "Python.test_inDoor.executor": "Run",
+    "Python.test_libreria.executor": "Run",
+    "Python.test_minAltCheck.executor": "Run",
+    "Python.test_mission.executor": "Run",
+    "Python.test_mov.executor": "Run",
+    "Python.test_nav.executor": "Run",
+    "Python.test_rotate.executor": "Run",
+    "Python.test_scenario.executor": "Run",
+    "Python.test_sensor.executor": "Run",
+    "Python.test_telemetry_info.executor": "Run",
+    "Python.videoSreamWebRTC.executor": "Run",
+    "RunOnceActivity.MCP Project settings loaded": "true",
+    "RunOnceActivity.ShowReadmeOnStart": "true",
+    "RunOnceActivity.TerminalTabsStorage.copyFrom.TerminalArrangementManager": "true",
+    "RunOnceActivity.TerminalTabsStorage.copyFrom.TerminalArrangementManager.252": "true",
+    "RunOnceActivity.git.unshallow": "true",
+    "com.intellij.ml.llm.matterhorn.ej.ui.settings.DefaultModelSelectionForGA.v1": "true",
+    "git-widget-placeholder": "main",
+    "junie.onboarding.icon.badge.shown": "true",
+    "last_opened_file_path": "C:/Users/elsam/OneDrive/Desktop/SASP/DronLink",
+    "settings.editor.selected.configurable": "com.jetbrains.python.configuration.PyActiveSdkModuleConfigurable",
+    "to.speed.mode.migration.done": "true"
   }
-}</component>
+}]]></component>
   <component name="RecentsManager">
     <key name="CopyFile.RECENT_KEYS">
       <recent name="C:\Users\Miguel\Documents\Miguel\DEE\DronLink\dronLink\tests" />
       <recent name="C:\Users\Miguel\Documents\Miguel\DEE\DronLink\dronLink\modules" />
     </key>
+    <key name="MoveFile.RECENT_KEYS">
+      <recent name="C:\Users\elsam\OneDrive\Desktop\SASP\DronLink\demostradores" />
+    </key>
   </component>
-  <component name="RunManager" selected="Python.pruebaGPU">
+  <component name="RunManager">
     <configuration name="DahboardDirecto" type="PythonConfigurationType" factoryName="Python" temporary="true" nameIsGenerated="true">
       <module name="DronLink" />
       <option name="ENV_FILES" value="" />
@@ -112,6 +128,7 @@
       <option name="IS_MODULE_SDK" value="true" />
       <option name="ADD_CONTENT_ROOTS" value="true" />
       <option name="ADD_SOURCE_ROOTS" value="true" />
+      <option name="RUN_TOOL" value="" />
       <option name="SCRIPT_NAME" value="$PROJECT_DIR$/demostradores/DahboardDirecto.py" />
       <option name="PARAMETERS" value="" />
       <option name="SHOW_COMMAND_LINE" value="false" />
@@ -134,6 +151,7 @@
       <option name="IS_MODULE_SDK" value="true" />
       <option name="ADD_CONTENT_ROOTS" value="true" />
       <option name="ADD_SOURCE_ROOTS" value="true" />
+      <option name="RUN_TOOL" value="" />
       <option name="SCRIPT_NAME" value="$PROJECT_DIR$/demostradores/DashboardSwarm.py" />
       <option name="PARAMETERS" value="" />
       <option name="SHOW_COMMAND_LINE" value="false" />
@@ -156,6 +174,7 @@
       <option name="IS_MODULE_SDK" value="true" />
       <option name="ADD_CONTENT_ROOTS" value="true" />
       <option name="ADD_SOURCE_ROOTS" value="true" />
+      <option name="RUN_TOOL" value="" />
       <option name="SCRIPT_NAME" value="$PROJECT_DIR$/dronLink/tests/pruebaGPU.py" />
       <option name="PARAMETERS" value="" />
       <option name="SHOW_COMMAND_LINE" value="false" />
@@ -178,6 +197,7 @@
       <option name="IS_MODULE_SDK" value="true" />
       <option name="ADD_CONTENT_ROOTS" value="true" />
       <option name="ADD_SOURCE_ROOTS" value="true" />
+      <option name="RUN_TOOL" value="" />
       <option name="SCRIPT_NAME" value="$PROJECT_DIR$/dronLink/tests/pruebaTorch.py" />
       <option name="PARAMETERS" value="" />
       <option name="SHOW_COMMAND_LINE" value="false" />
@@ -200,6 +220,7 @@
       <option name="IS_MODULE_SDK" value="true" />
       <option name="ADD_CONTENT_ROOTS" value="true" />
       <option name="ADD_SOURCE_ROOTS" value="true" />
+      <option name="RUN_TOOL" value="" />
       <option name="SCRIPT_NAME" value="$PROJECT_DIR$/demostradores/scenarios/test_broker.py" />
       <option name="PARAMETERS" value="" />
       <option name="SHOW_COMMAND_LINE" value="false" />
@@ -211,10 +232,10 @@
     </configuration>
     <recent_temporary>
       <list>
+        <item itemvalue="Python.DahboardDirecto" />
         <item itemvalue="Python.pruebaGPU" />
         <item itemvalue="Python.pruebaTorch" />
         <item itemvalue="Python.test_broker" />
-        <item itemvalue="Python.DahboardDirecto" />
         <item itemvalue="Python.DashboardSwarm" />
       </list>
     </recent_temporary>
@@ -222,7 +243,7 @@
   <component name="SharedIndexes">
     <attachedChunks>
       <set>
-        <option value="bundled-python-sdk-4c141bd692a7-e2d783800521-com.jetbrains.pycharm.community.sharedIndexes.bundled-PC-251.26927.90" />
+        <option value="bundled-python-sdk-2653e85de345-6d6dccd035ac-com.jetbrains.pycharm.pro.sharedIndexes.bundled-PY-253.31033.139" />
       </set>
     </attachedChunks>
   </component>
