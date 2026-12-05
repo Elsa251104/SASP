@@ -1,280 +1,1000 @@
+import os
+import math
+import time
+import inspect
 import tkinter as tk
+from tkinter import messagebox
 from dronLink.Dron import Dron
 import tkintermapview
+from PIL import Image, ImageDraw, ImageTk, ImageFont
+from pymavlink import mavutil
 
-# Variables globales para el mapa
+# --- PALETA DE COLORES (DARK MODE GCS) ---
+BG_MAIN = "#12151C"
+BG_PANEL = "#1B202B"
+BG_CARD = "#252C3A"
+FG_TEXT = "#EAECEF"
+FG_MUTED = "#8A94A6"
+ACCENT_BLUE = "#2979FF"
+ACCENT_GREEN = "#00C853"
+ACCENT_ORANGE = "#FF9100"
+ACCENT_RED = "#FF1744"
+ACCENT_YELLOW = "#FFD600"
+ACCENT_PURPLE = "#7C4DFF"
+
+# --- VARIABLES GLOBALES ---
+dron = None
+ventana = None
 map_widget = None
+drone_base_img = None
+home_icon_tk = None
+
+# Estado del mapa y dron
 drone_marker = None
 drone_path = None
+heading_line = None
+track_line = None
 path_points = []
+home_marker = None
+home_coords = None
+current_drone_coords = None
+current_alt = 5.0
+current_heading = 0.0
+target_heading = None
 first_gps_fix = True
 
+# Modos interactivos
+mostrar_datos_panel = False
+seguir_dron = True
+vista_satelite = False
+modo_planificacion = False
 
-def update_ui_telemetry(alt, heading, speed, lat, lon):
-    global drone_marker, drone_path, path_points, first_gps_fix
+# Waypoints y misión
+waypoints_coords = []
+waypoint_markers = []
+mission_path = None
 
-    # Actualizar etiquetas de texto
-    altShowLbl['text'] = round(alt, 2)
-    headingShowLbl['text'] = round(heading, 2)
-    speedShowLbl['text'] = round(speed, 2)
+# Control de estado visual de botones y giro suave
+previousBtns = []
+ultimo_giro_ts = 0.0
+actualizando_slider_yaw = False
 
-    # Actualizar posición en el mapa si hay coordenadas válidas
+
+def calcular_distancia_metros(lat1, lon1, lat2, lon2):
+    R = 6371000.0
+    phi1, phi2 = math.radians(lat1), math.radians(lat2)
+    dphi = math.radians(lat2 - lat1)
+    dlambda = math.radians(lon2 - lon1)
+    a = math.sin(dphi / 2) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(dlambda / 2) ** 2
+    return 2 * R * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+
+
+def calcular_punto_destino(lat, lon, heading_deg, distancia_m=25.0):
+    R = 6371000.0
+    bearing = math.radians(heading_deg)
+    lat1 = math.radians(lat)
+    lon1 = math.radians(lon)
+
+    lat2 = math.asin(
+        math.sin(lat1) * math.cos(distancia_m / R) +
+        math.cos(lat1) * math.sin(distancia_m / R) * math.cos(bearing)
+    )
+    lon2 = lon1 + math.atan2(
+        math.sin(bearing) * math.sin(distancia_m / R) * math.cos(lat1),
+        math.cos(distancia_m / R) - math.sin(lat1) * math.sin(lat2)
+    )
+    return math.degrees(lat2), math.degrees(lon2)
+
+def calcular_rumbo_entre_puntos(lat1, lon1, lat2, lon2):
+    """Calcula el ángulo (0-360°) real de desplazamiento entre dos coordenadas GPS."""
+    phi1 = math.radians(lat1)
+    phi2 = math.radians(lat2)
+    dlambda = math.radians(lon2 - lon1)
+
+    y = math.sin(dlambda) * math.cos(phi2)
+    x = math.cos(phi1) * math.sin(phi2) - math.sin(phi1) * math.cos(phi2) * math.cos(dlambda)
+    bearing = math.degrees(math.atan2(y, x))
+    return (bearing + 360) % 360
+
+def cargar_icono_dron(size=60):
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    ruta_imagen = os.path.join(base_dir, "images", "drone.png")
+
+    if not os.path.exists(ruta_imagen):
+        raise FileNotFoundError(f"No se encontró la imagen del dron en: {ruta_imagen}")
+
+    img = Image.open(ruta_imagen).convert("RGBA")
+
+    lado_original = max(img.size)
+    lado_con_margen = int(lado_original * 1.55)
+    lienzo = Image.new("RGBA", (lado_con_margen, lado_con_margen), (0, 0, 0, 0))
+
+    pos_x = (lado_con_margen - img.width) // 2
+    pos_y = (lado_con_margen - img.height) // 2
+    lienzo.paste(img, (pos_x, pos_y), img)
+
+    draw = ImageDraw.Draw(lienzo)
+    cx = lado_con_margen // 2
+    punta_y = max(4, pos_y - int(lado_original * 0.16))
+    base_y = pos_y + int(lado_original * 0.04)
+    ancho_tri = int(lado_original * 0.14)
+
+    draw.polygon(
+        [(cx, punta_y), (cx - ancho_tri, base_y), (cx + ancho_tri, base_y)],
+        fill=ACCENT_RED,
+        outline="white"
+    )
+
+    lienzo.target_size = (size, size)
+    return lienzo
+
+
+def crear_icono_home_pequeno(size=26):
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+
+    draw.ellipse([1, 1, size - 2, size - 2], fill=ACCENT_GREEN, outline="white", width=2)
+
+    font = ImageFont.load_default()
+    bbox = draw.textbbox((0, 0), "H", font=font)
+    tw = bbox[2] - bbox[0]
+    th = bbox[3] - bbox[1]
+    draw.text(((size - tw) / 2, (size - th) / 2 - 1), "H", fill="white", font=font)
+
+    return ImageTk.PhotoImage(img)
+
+
+def update_ui_telemetry(alt, heading, speed, lat, lon, battery, mode):
+    global drone_marker, drone_path, heading_line, track_line, path_points, first_gps_fix
+    global current_drone_coords, current_alt, current_heading, home_coords
+
+    current_alt = alt if alt > 0.5 else 5.0
+    current_heading = heading
+
+    if mostrar_datos_panel:
+        altShowLbl['text'] = f"{round(alt, 1)} m"
+        headingShowLbl['text'] = f"{int(heading)}°"
+        speedShowLbl['text'] = f"{round(speed, 1)} m/s"
+        batShowLbl['text'] = f"{battery}%" if battery is not None else "--"
+        modeShowLbl['text'] = str(mode)
+
+        if home_coords and lat and lon:
+            dist = calcular_distancia_metros(home_coords[0], home_coords[1], lat, lon)
+            distHomeLbl['text'] = f"{int(dist)} m"
+        else:
+            distHomeLbl['text'] = "--"
+
     if lat is not None and lon is not None and (lat != 0 or lon != 0):
-        # Centrar el mapa en el dron la primera vez que se recibe señal GPS
+        prev_coords = current_drone_coords
+        current_drone_coords = (lat, lon)
+
         if first_gps_fix:
             map_widget.set_position(lat, lon)
-            map_widget.set_zoom(18)
+            map_widget.set_zoom(19)
             first_gps_fix = False
+        elif seguir_dron:
+            map_widget.set_position(lat, lon)
 
-        # Crear o mover el marcador del dron
-        if drone_marker is None:
-            drone_marker = map_widget.set_marker(lat, lon, text="Dron")
-        else:
-            drone_marker.set_position(lat, lon)
-
-        # Guardar punto y dibujar la trayectoria (línea)
+        # 1. Línea AZUL: Trayectoria recorrida
         path_points.append((lat, lon))
         if len(path_points) > 1:
             if drone_path is None:
-                drone_path = map_widget.set_path(path_points, color="red", width=3)
+                drone_path = map_widget.set_path(path_points, color="#00B0FF", width=3)
             else:
                 drone_path.set_position_list(path_points)
+
+        # 2. Línea ROJA: Hacia dónde mira el morro (Heading)
+        lat_punta, lon_punta = calcular_punto_destino(lat, lon, heading, distancia_m=25.0)
+        puntos_rumbo = [(lat, lon), (lat_punta, lon_punta)]
+        if heading_line is None:
+            heading_line = map_widget.set_path(puntos_rumbo, color=ACCENT_RED, width=2)
+        else:
+            heading_line.set_position_list(puntos_rumbo)
+
+        # 3. Línea VERDE: Hacia dónde va realmente (Vector de velocidad / Ground Track)
+        # Se muestra si lleva velocidad > 0.25 m/s y tenemos un punto anterior válido
+        if prev_coords and speed > 0.25:
+            dist_paso = calcular_distancia_metros(prev_coords[0], prev_coords[1], lat, lon)
+            if dist_paso > 0.05:
+                track_deg = calcular_rumbo_entre_puntos(prev_coords[0], prev_coords[1], lat, lon)
+                # Escalamos la longitud de la línea según la velocidad (entre 15m y 40m)
+                largo_vector = min(40.0, max(15.0, speed * 6.0))
+                lat_dest, lon_dest = calcular_punto_destino(lat, lon, track_deg, distancia_m=largo_vector)
+                puntos_track = [(lat, lon), (lat_dest, lon_dest)]
+
+                if track_line is None:
+                    track_line = map_widget.set_path(puntos_track, color=ACCENT_GREEN, width=3)
+                else:
+                    track_line.set_position_list(puntos_track)
+        else:
+            # Si el dron está quieto en hover, ocultamos la línea verde de movimiento
+            if track_line is not None:
+                track_line.delete()
+                track_line = None
+
+        # Rotar icono con puntero frontal
+        rotated_hi_res = drone_base_img.rotate(-heading, resample=Image.Resampling.BICUBIC, expand=False)
+        final_pil = rotated_hi_res.resize(drone_base_img.target_size, Image.Resampling.LANCZOS)
+        drone_icon = ImageTk.PhotoImage(final_pil)
+
+        if drone_marker is None:
+            drone_marker = map_widget.set_marker(lat, lon, text=None, icon=drone_icon)
+        else:
+            drone_marker.set_position(lat, lon)
+            drone_marker.change_icon(drone_icon)
+
+        drone_marker.current_icon = drone_icon
 
 
 def showTelemetryInfo(telemetry_info):
     alt = telemetry_info.get('alt', 0)
     heading = telemetry_info.get('heading', 0)
     speed = telemetry_info.get('groundSpeed', 0)
-
-    # Extraemos latitud y longitud (comprueba si tu versión de dronLink usa 'lon' o 'lng')
     lat = telemetry_info.get('lat', None)
     lon = telemetry_info.get('lon', telemetry_info.get('lng', None))
+    battery = telemetry_info.get('battery', telemetry_info.get('bat', None))
+    mode = telemetry_info.get('mode', telemetry_info.get('state', 'N/A'))
 
-    # Programar la actualización en el hilo principal de Tkinter
-    ventana.after(0, update_ui_telemetry, alt, heading, speed, lat, lon)
+    try:
+        if ventana and ventana.winfo_exists():
+            ventana.after(0, update_ui_telemetry, alt, heading, speed, lat, lon, battery, mode)
+    except Exception:
+        pass
 
 
+# --- ACCIONES DE VUELO ---
 def connect():
-    global dron, speedSldr
+    global dron
     connection_string = 'tcp:127.0.0.1:5763'
     baud = 115200
-    dron.connect(connection_string, baud)
-    connectBtn['text'] = 'Conectado'
-    connectBtn['fg'] = 'white'
-    connectBtn['bg'] = 'green'
-    speedSldr.set(1)
+    try:
+        dron.connect(connection_string, baud)
+        connectBtn.config(text='Conectado', bg=ACCENT_GREEN, fg='black', state=tk.DISABLED)
+        armBtn.config(state=tk.NORMAL)
+        speedSldr.set(2)
+        dron.send_telemetry_info(showTelemetryInfo)
+        statusLbl.config(text="Estado: Conectado al dron", fg=ACCENT_GREEN)
+    except Exception as e:
+        messagebox.showerror("Error de conexión", f"No se pudo conectar:\n{e}")
 
 
 def arm():
-    global dron
+    global dron, home_marker, home_coords, current_drone_coords, home_icon_tk
     dron.arm()
-    armBtn['text'] = 'Armado'
-    armBtn['fg'] = 'white'
-    armBtn['bg'] = 'green'
+    armBtn.config(text='Armado', bg=ACCENT_GREEN, fg='black', state=tk.DISABLED)
+    takeOffBtn.config(text='Despegar (5m)', bg=ACCENT_ORANGE, fg='black', state=tk.NORMAL)
+
+    landBtn.config(text='Aterrizar', bg=ACCENT_ORANGE, fg='black', state=tk.DISABLED)
+    RTLBtn.config(text='RTL (Casa)', bg=ACCENT_RED, fg='white', state=tk.DISABLED)
+
+    statusLbl.config(text="Estado: Motores armados", fg=ACCENT_YELLOW)
+
+    if current_drone_coords:
+        home_coords = current_drone_coords
+        if home_marker:
+            home_marker.delete()
+        home_marker = map_widget.set_marker(
+            home_coords[0], home_coords[1], text=None, icon=home_icon_tk
+        )
+    ventana.focus_set()
 
 
 def inTheAir():
-    takeOffBtn['text'] = 'En el aire'
-    takeOffBtn['fg'] = 'white'
-    takeOffBtn['bg'] = 'green'
+    takeOffBtn.config(text='En el aire', bg=ACCENT_GREEN, fg='black')
+    landBtn.config(text='Aterrizar', bg=ACCENT_ORANGE, fg='black', state=tk.NORMAL)
+    RTLBtn.config(text='RTL (Casa)', bg=ACCENT_RED, fg='white', state=tk.NORMAL)
+    statusLbl.config(text="Estado: En vuelo (control activo)", fg=ACCENT_GREEN)
 
 
 def takeoff():
     global dron
     dron.takeOff(5, blocking=False, callback=inTheAir)
-    takeOffBtn['text'] = 'Despegando...'
-    takeOffBtn['fg'] = 'black'
-    takeOffBtn['bg'] = 'yellow'
+    takeOffBtn.config(text='Despegando...', bg=ACCENT_YELLOW, fg='black', state=tk.DISABLED)
+    landBtn.config(text='Aterrizar', bg=ACCENT_ORANGE, fg='black', state=tk.DISABLED)
+    RTLBtn.config(text='RTL (Casa)', bg=ACCENT_RED, fg='white', state=tk.DISABLED)
+    statusLbl.config(text="Estado: Despegando a 5m...", fg=ACCENT_YELLOW)
+    ventana.focus_set()
 
 
 def onEarth(op):
     if op == 'land':
-        landBtn['text'] = 'En tierra'
-        landBtn['fg'] = 'white'
-        landBtn['bg'] = 'green'
+        landBtn.config(text='En tierra', bg=ACCENT_GREEN, fg='black', state=tk.DISABLED)
+        RTLBtn.config(text='RTL (Casa)', bg=ACCENT_RED, fg='white', state=tk.DISABLED)
     else:
-        RTLBtn['text'] = 'En tierra'
-        RTLBtn['fg'] = 'white'
-        RTLBtn['bg'] = 'green'
+        RTLBtn.config(text='En tierra (RTL)', bg=ACCENT_GREEN, fg='black', state=tk.DISABLED)
+        landBtn.config(text='Aterrizar', bg=ACCENT_ORANGE, fg='black', state=tk.DISABLED)
+
+    armBtn.config(text='Armar', bg=ACCENT_ORANGE, fg='black', state=tk.NORMAL)
+    takeOffBtn.config(text='Despegar (5m)', bg=ACCENT_ORANGE, fg='black', state=tk.DISABLED)
+    statusLbl.config(text="Estado: En tierra", fg=FG_MUTED)
 
 
 def land():
     global dron
     dron.land(blocking=False, callback=onEarth, params='land')
-    landBtn['text'] = 'Aterrizando...'
-    landBtn['fg'] = 'black'
-    landBtn['bg'] = 'yellow'
+    landBtn.config(text='Aterrizando...', bg=ACCENT_YELLOW, fg='black', state=tk.DISABLED)
+    RTLBtn.config(state=tk.DISABLED)
+    statusLbl.config(text="Estado: Aterrizando...", fg=ACCENT_YELLOW)
 
 
 def RTL():
     global dron
     dron.RTL(blocking=False, callback=onEarth, params='RTL')
-    RTLBtn['text'] = 'Retornando...'
-    RTLBtn['fg'] = 'black'
-    RTLBtn['bg'] = 'yellow'
+    RTLBtn.config(text='Retornando...', bg=ACCENT_YELLOW, fg='black', state=tk.DISABLED)
+    landBtn.config(state=tk.DISABLED)
+    statusLbl.config(text="Estado: Retornando a Home (RTL)...", fg=ACCENT_RED)
 
 
-def go(direction, btn):
-    global dron, previousBtn
-    if previousBtn:
-        previousBtn['fg'] = 'black'
-        previousBtn['bg'] = 'dark orange'
+def marcar_botones_activos(btns):
+    global previousBtns
+    for b, orig_bg, orig_fg in previousBtns:
+        b.config(bg=orig_bg, fg=orig_fg)
+    previousBtns = []
+
+    for b in btns:
+        if b is not None:
+            previousBtns.append((b, b.cget("bg"), b.cget("fg")))
+            b.config(bg=ACCENT_BLUE, fg="white")
+
+
+def go(direction, btn=None):
+    if direction == "Stop":
+        marcar_botones_activos([stopCompBtn, stopVertBtn])
+    else:
+        marcar_botones_activos([btn] if btn else [])
 
     dron.go(direction)
-    btn['fg'] = 'white'
-    btn['bg'] = 'green'
-    previousBtn = btn
+    statusLbl.config(text=f"Navegación: {direction}", fg=ACCENT_BLUE)
+    ventana.focus_set()
 
 
-def startTelem():
-    global dron
-    dron.send_telemetry_info(showTelemetryInfo)
+def go_relativo(movimiento, btn=None):
+    marcar_botones_activos([btn] if btn else [])
+    angulos_relativos = {
+        "Forward": 0,
+        "Right": 90,
+        "Back": 180,
+        "Left": 270
+    }
+    try:
+        dron.go(movimiento)
+        statusLbl.config(text=f"Relativo: {movimiento}", fg=ACCENT_BLUE)
+    except Exception:
+        rumbo_total = (current_heading + angulos_relativos[movimiento]) % 360
+        sectores = ["North", "NorthEast", "East", "SouthEast", "South", "SouthWest", "West", "NorthWest"]
+        indice = int((rumbo_total + 22.5) // 45) % 8
+        direccion_cardinal = sectores[indice]
+        dron.go(direccion_cardinal)
+        statusLbl.config(text=f"Relativo ({movimiento} -> {direccion_cardinal})", fg=ACCENT_BLUE)
+    ventana.focus_set()
 
 
-def stopTelem():
-    global dron
-    dron.stop_sending_telemetry_info()
+def rotar_yaw(delta_grados=5):
+    """Gira el dron suave e instantáneamente a izquierda (-5°) o derecha (+5°) sin abrir hilos de espera."""
+    global ultimo_giro_ts, actualizando_slider_yaw, target_heading
+    ahora = time.time()
+    if ahora - ultimo_giro_ts < 0.12:
+        return
+    ultimo_giro_ts = ahora
 
+    base = target_heading if target_heading is not None else current_heading
+    target_heading = int(round((base + delta_grados) % 360))
+    sentido = -1 if delta_grados < 0 else 1  # -1 = izquierda (ccw), 1 = derecha (cw)
+
+    actualizando_slider_yaw = True
+    gradesSldr.set(target_heading)
+    actualizando_slider_yaw = False
+
+    if dron and hasattr(dron, 'vehicle') and dron.vehicle is not None:
+        if hasattr(dron, '_stopGo'):
+            dron._stopGo()
+        # Enviamos giro relativo (param4 = 1) con sentido explícito (-1 izq, 1 der)
+        dron.vehicle.mav.command_long_send(
+            dron.vehicle.target_system,
+            dron.vehicle.target_component,
+            mavutil.mavlink.MAV_CMD_CONDITION_YAW,
+            0,
+            abs(int(delta_grados)),  # param 1: grados relativos a girar (ej. 5)
+            25,                      # param 2: velocidad de giro (deg/s)
+            sentido,                 # param 3: -1 = izquierda (ccw), 1 = derecha (cw)
+            1,                       # param 4: 1 = relativo al rumbo actual
+            0, 0, 0, 0
+        )
+
+    lado = "Izq" if delta_grados < 0 else "Der"
+    statusLbl.config(text=f"Yaw {lado} ({delta_grados}°) -> ~{target_heading}°", fg=ACCENT_PURPLE)
+
+
+def establecer_home_en_mapa(coords):
+    """Fija un nuevo punto Home (H) donde se hizo clic derecho en el mapa."""
+    global home_coords, home_marker, home_icon_tk
+    lat, lon = coords
+    home_coords = (lat, lon)
+
+    if home_marker:
+        home_marker.delete()
+    home_marker = map_widget.set_marker(lat, lon, text=None, icon=home_icon_tk)
+
+    # Intentar actualizar también el Home real en el autopiloto si está conectado
+    if dron:
+        if hasattr(dron, 'setHome'):
+            try:
+                dron.setHome(lat, lon)
+            except Exception:
+                pass
+        elif hasattr(dron, 'vehicle') and dron.vehicle is not None:
+            try:
+                dron.vehicle.mav.command_long_send(
+                    dron.vehicle.target_system,
+                    dron.vehicle.target_component,
+                    mavutil.mavlink.MAV_CMD_DO_SET_HOME,
+                    0,
+                    0,          # param 1: 0 = usar coordenadas especificadas
+                    0, 0, 0,
+                    lat,        # param 5: latitud
+                    lon,        # param 6: longitud
+                    0           # param 7: altitud
+                )
+            except Exception:
+                pass
+
+    statusLbl.config(text=f"Nuevo Home fijado en ({lat:.5f}, {lon:.5f})", fg=ACCENT_GREEN)
 
 def fixHeading():
-    global dron
     dron.fixHeading()
+    statusLbl.config(text="Heading fijado", fg=FG_TEXT)
 
 
 def unfixHeading():
-    global dron
     dron.unfixHeading()
+    statusLbl.config(text="Heading libre según rumbo", fg=FG_TEXT)
 
 
 def changeHeading(heading):
-    global dron
-    dron.changeHeading(int(heading))
+    global target_heading
+    if actualizando_slider_yaw:
+        return
+    target_heading = int(heading)
+    if dron:
+        dron.changeHeading(target_heading, blocking=False)
 
 
 def changeNavSpeed(speed):
-    global dron
-    dron.changeNavSpeed(float(speed))
+    if dron:
+        dron.changeNavSpeed(float(speed))
 
 
+# --- HERRAMIENTAS DE MAPA, GOTO Y MISIONES ---
+def volar_a_coordenada(coords):
+    lat, lon = coords
+    alt_objetivo = round(current_alt, 1) if current_alt >= 2 else 5.0
+
+    if hasattr(dron, 'goto'):
+        dron.goto(lat, lon, alt_objetivo, blocking=False)
+    elif hasattr(dron, 'goTo'):
+        dron.goTo(lat, lon, alt_objetivo, blocking=False)
+    else:
+        messagebox.showinfo("Aviso", f"Coordenada seleccionada: {lat:.6f}, {lon:.6f}\nTu versión de dronLink no expone goto().")
+        return
+
+    statusLbl.config(text=f"GoTo -> ({lat:.5f}, {lon:.5f}) a {alt_objetivo}m", fg=ACCENT_BLUE)
+
+
+def toggle_seguir_dron():
+    global seguir_dron
+    seguir_dron = not seguir_dron
+    if seguir_dron:
+        btnFollow.config(text="Seguir Dron: ON", bg=ACCENT_BLUE, fg="white")
+        if current_drone_coords:
+            map_widget.set_position(*current_drone_coords)
+    else:
+        btnFollow.config(text="Seguir Dron: OFF", bg=BG_CARD, fg=FG_TEXT)
+
+
+def toggle_capa_mapa():
+    global vista_satelite
+    vista_satelite = not vista_satelite
+    if vista_satelite:
+        map_widget.set_tile_server("https://mt0.google.com/vt/lyrs=s&hl=en&x={x}&y={y}&z={z}&s=Ga", max_zoom=22)
+        btnLayer.config(text="Mapa: Satélite")
+    else:
+        map_widget.set_tile_server("https://a.tile.openstreetmap.org/{z}/{x}/{y}.png")
+        btnLayer.config(text="Mapa: Callejero")
+
+
+def limpiar_trayectoria():
+    global path_points, drone_path
+    path_points = []
+    if drone_path:
+        drone_path.delete()
+        drone_path = None
+    statusLbl.config(text="Trayectoria borrada", fg=FG_MUTED)
+
+
+def toggle_modo_mision():
+    global modo_planificacion
+    modo_planificacion = not modo_planificacion
+    if modo_planificacion:
+        btnPlanMode.config(text="Modo Misión: ON (Clic izq)", bg=ACCENT_YELLOW, fg="black")
+        statusLbl.config(text="Clic izq: añadir WP | Clic der en marcador: borrar ese WP", fg=ACCENT_YELLOW)
+    else:
+        btnPlanMode.config(text="Planificar Misión", bg=BG_CARD, fg=FG_TEXT)
+        statusLbl.config(text="Modo planificación cerrado", fg=FG_MUTED)
+
+
+def redibujar_waypoints():
+    """Reconstruye los marcadores numerados, la línea amarilla y los botones tras añadir o borrar un WP."""
+    global waypoint_markers, mission_path
+
+    for mk in waypoint_markers:
+        mk.delete()
+    waypoint_markers = []
+
+    if mission_path:
+        mission_path.delete()
+        mission_path = None
+
+    for idx, (lat, lon) in enumerate(waypoints_coords):
+        num = idx + 1
+        mk = map_widget.set_marker(
+            lat, lon, text=f"WP {num}",
+            marker_color_circle=ACCENT_YELLOW,
+            marker_color_outside="#B28704",
+            text_color="black"
+        )
+        waypoint_markers.append(mk)
+
+    if len(waypoints_coords) > 1:
+        mission_path = map_widget.set_path(waypoints_coords, color=ACCENT_YELLOW, width=2)
+
+    total = len(waypoints_coords)
+    if total > 0:
+        btnRunMission.config(state=tk.NORMAL, text=f"Ejecutar Misión ({total} WPs)")
+        btnUndoWP.config(state=tk.NORMAL)
+    else:
+        btnRunMission.config(state=tk.DISABLED, text="Ejecutar Misión")
+        btnUndoWP.config(state=tk.DISABLED)
+
+
+def on_map_left_click(coords):
+    if not modo_planificacion:
+        return
+    lat, lon = coords
+    waypoints_coords.append((lat, lon))
+    redibujar_waypoints()
+    statusLbl.config(text=f"Waypoint {len(waypoints_coords)} añadido", fg=ACCENT_YELLOW)
+
+
+def borrar_ultimo_waypoint():
+    """Borra únicamente el último waypoint añadido."""
+    if not waypoints_coords:
+        return
+    waypoints_coords.pop()
+    redibujar_waypoints()
+    statusLbl.config(text=f"Último WP borrado (quedan {len(waypoints_coords)})", fg=FG_MUTED)
+
+
+def borrar_waypoint_indice(indice):
+    """Borra un waypoint específico al hacer clic derecho sobre su marcador."""
+    if 0 <= indice < len(waypoints_coords):
+        waypoints_coords.pop(indice)
+        redibujar_waypoints()
+        statusLbl.config(text=f"Waypoint {indice + 1} eliminado", fg=FG_MUTED)
+
+def borrar_waypoint_cercano(coords):
+    """Busca el waypoint más cercano al clic derecho en el mapa y lo elimina."""
+    if not waypoints_coords:
+        return
+    lat_click, lon_click = coords
+    distancias = [
+        calcular_distancia_metros(lat_click, lon_click, wp_lat, wp_lon)
+        for wp_lat, wp_lon in waypoints_coords
+    ]
+    idx_mas_cercano = distancias.index(min(distancias))
+    if distancias[idx_mas_cercano] < 40:  # Margen de 40 metros alrededor del pin
+        borrar_waypoint_indice(idx_mas_cercano)
+    else:
+        statusLbl.config(text="Haz clic derecho más cerca de un WP para borrarlo", fg=FG_MUTED)
+
+def limpiar_mision():
+    global waypoints_coords
+    waypoints_coords = []
+    redibujar_waypoints()
+    statusLbl.config(text="Todos los waypoints eliminados", fg=FG_MUTED)
+
+
+def fin_mision():
+    statusLbl.config(text="Estado: Misión completada", fg=ACCENT_GREEN)
+
+
+def ejecutar_mision():
+    """Detecta automáticamente el método de plan de vuelo/misión de dronLink y lo ejecuta."""
+    if not waypoints_coords:
+        return
+
+    alt_mision = round(current_alt, 1) if current_alt >= 2 else 5.0
+    lista_wps = [{'lat': lat, 'lon': lon, 'alt': alt_mision} for lat, lon in waypoints_coords]
+    flight_plan_dict = {
+        'takeOffAlt': alt_mision,
+        'waypoints': lista_wps
+    }
+
+    # Desactivamos el modo planificación al lanzar la misión
+    if modo_planificacion:
+        toggle_modo_mision()
+
+    # Buscamos qué método implementa tu clase Dron para planes de vuelo / misiones
+    metodos_dron = [m for m in dir(dron) if not m.startswith('_')]
+    print("Métodos disponibles en Dron:", metodos_dron)
+
+    try:
+        # 1. Caso típico en DronLink: executeFlightPlan(flightPlan, blocking=False, callback=...)
+        if hasattr(dron, 'executeFlightPlan'):
+            sig = inspect.signature(dron.executeFlightPlan)
+            params = sig.parameters
+            print("Firma de executeFlightPlan:", sig)
+
+            # Comprobamos si el primer parámetro espera un dict o una lista
+            if hasattr(dron, 'uploadFlightPlan'):
+                try:
+                    dron.uploadFlightPlan(flight_plan_dict)
+                except Exception:
+                    dron.uploadFlightPlan(lista_wps)
+
+            kwargs = {}
+            if 'blocking' in params:
+                kwargs['blocking'] = False
+            if 'callback' in params:
+                kwargs['callback'] = fin_mision
+
+            try:
+                dron.executeFlightPlan(flight_plan_dict, **kwargs)
+            except Exception:
+                # Si falla con dict, probamos pasando directamente la lista de waypoints
+                dron.executeFlightPlan(lista_wps, **kwargs)
+
+            statusLbl.config(text=f"Ejecutando plan de vuelo ({len(lista_wps)} WPs)...", fg=ACCENT_GREEN)
+            return
+
+        # 2. Caso alternativo en DronLink: send_mission / execute_mission
+        if hasattr(dron, 'send_mission'):
+            dron.send_mission(lista_wps)
+            if hasattr(dron, 'execute_mission'):
+                dron.execute_mission(blocking=False)
+            statusLbl.config(text=f"Ejecutando misión ({len(lista_wps)} WPs)...", fg=ACCENT_GREEN)
+            return
+
+        # 3. Caso alternativo: flyMission / startMission
+        for nombre_alt in ('flyMission', 'startMission', 'runMission', 'executeMission'):
+            if hasattr(dron, nombre_alt):
+                fn = getattr(dron, nombre_alt)
+                try:
+                    fn(flight_plan_dict, blocking=False)
+                except Exception:
+                    fn(lista_wps, blocking=False)
+                statusLbl.config(text=f"Ejecutando {nombre_alt} ({len(lista_wps)} WPs)...", fg=ACCENT_GREEN)
+                return
+
+        messagebox.showwarning(
+            "Método no encontrado",
+            f"No se encontró executeFlightPlan ni send_mission en Dron.\n\nMétodos detectados:\n{', '.join(metodos_dron)}"
+        )
+
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        messagebox.showerror("Error al ejecutar misión", f"Error en dronLink:\n{e}")
+
+
+# --- TELEMETRÍA PANEL ---
+def startTelem():
+    global mostrar_datos_panel
+    mostrar_datos_panel = True
+    StartTelemBtn.config(bg=ACCENT_GREEN, fg='black')
+    StopTelemBtn.config(bg=BG_CARD, fg=FG_TEXT)
+
+
+def stopTelem():
+    global mostrar_datos_panel
+    mostrar_datos_panel = False
+    for lbl in (altShowLbl, headingShowLbl, speedShowLbl, batShowLbl, distHomeLbl, modeShowLbl):
+        lbl['text'] = '--'
+    StopTelemBtn.config(bg=ACCENT_RED, fg='white')
+    StartTelemBtn.config(bg=BG_CARD, fg=FG_TEXT)
+
+
+# --- CONTROL POR TECLADO ---
+def on_key_press(event):
+    key = event.keysym.lower()
+
+    rel_mapping = {
+        'w': ("Forward", fwdBtn),
+        's': ("Back", backBtn),
+        'a': ("Left", leftBtn),
+        'd': ("Right", rightBtn),
+    }
+    if key in rel_mapping:
+        mov, btn = rel_mapping[key]
+        go_relativo(mov, btn)
+        return
+
+    if key == 'up':
+        go("Up", upBtn)
+    elif key == 'down':
+        go("Down", downBtn)
+    elif key == 'space':
+        go("Stop")
+    elif key == 'q':
+        rotar_yaw(-5)
+    elif key == 'e':
+        rotar_yaw(5)
+    elif key == 'r':
+        RTL()
+
+
+# --- INTERFAZ PRINCIPAL ---
 def crear_ventana():
-    global dron, ventana
-    global altShowLbl, headingShowLbl, speedSldr, gradesSldr, speedShowLbl
-    global connectBtn, armBtn, takeOffBtn, landBtn, RTLBtn
-    global previousBtn, map_widget
+    global dron, ventana, map_widget, drone_base_img, home_icon_tk
+    global connectBtn, armBtn, takeOffBtn, landBtn, RTLBtn, statusLbl
+    global gradesSldr, speedSldr, StartTelemBtn, StopTelemBtn
+    global altShowLbl, headingShowLbl, speedShowLbl, batShowLbl, distHomeLbl, modeShowLbl
+    global fwdBtn, backBtn, leftBtn, rightBtn, upBtn, downBtn, stopCompBtn, stopVertBtn
+    global btnFollow, btnLayer, btnPlanMode, btnRunMission, btnUndoWP
 
     dron = Dron()
-    previousBtn = None
 
     ventana = tk.Tk()
-    ventana.title("Dashboard con conexión directa y Mapa")
-    ventana.geometry("1100x700")  # Tamaño inicial amplio para alojar el mapa
+    ventana.title("Estación de Control en Tierra (GCS) - DronLink")
+    ventana.geometry("1380x820")
+    ventana.configure(bg=BG_MAIN)
 
-    # Configurar 10 filas y 3 columnas (las 2 primeras para botones, la 3ª para el mapa)
-    for i in range(10):
-        ventana.rowconfigure(i, weight=1)
-    ventana.columnconfigure(0, weight=1)
+    drone_base_img = cargar_icono_dron(size=60)
+    home_icon_tk = crear_icono_home_pequeno(size=26)
+
+    ventana.bind("<KeyPress>", on_key_press)
+
+    ventana.rowconfigure(0, weight=1)
+    ventana.columnconfigure(0, weight=0, minsize=450)
     ventana.columnconfigure(1, weight=1)
-    ventana.columnconfigure(2, weight=4)  # El mapa ocupará más ancho
 
-    # --- CONTROLES IZQUIERDA (Columnas 0 y 1) ---
-    connectBtn = tk.Button(ventana, text="Conectar", bg="dark orange", command=connect)
-    connectBtn.grid(row=0, column=0, columnspan=2, padx=5, pady=5, sticky="nsew")
+    # ================= PANEL IZQUIERDO =================
+    leftPanel = tk.Frame(ventana, bg=BG_PANEL, padx=10, pady=8)
+    leftPanel.grid(row=0, column=0, sticky="nsew")
+    leftPanel.columnconfigure(0, weight=1)
+    leftPanel.columnconfigure(1, weight=1)
 
-    armBtn = tk.Button(ventana, text="Armar", bg="dark orange", command=arm)
-    armBtn.grid(row=1, column=0, columnspan=2, padx=5, pady=5, sticky="nsew")
+    tk.Label(leftPanel, text="PANEL DE CONTROL GCS", font=("Segoe UI", 12, "bold"),
+             bg=BG_PANEL, fg=FG_TEXT).grid(row=0, column=0, columnspan=2, pady=(0, 1))
+    statusLbl = tk.Label(leftPanel, text="Estado: Desconectado", font=("Segoe UI", 9),
+                         bg=BG_PANEL, fg=FG_MUTED)
+    statusLbl.grid(row=1, column=0, columnspan=2, pady=(0, 6))
 
-    takeOffBtn = tk.Button(ventana, text="Despegar", bg="dark orange", command=takeoff)
-    takeOffBtn.grid(row=2, column=0, columnspan=2, padx=5, pady=5, sticky="nsew")
+    # 1. Vuelo Básico
+    connectBtn = tk.Button(leftPanel, text="Conectar", bg=ACCENT_ORANGE, fg="black",
+                           font=("Segoe UI", 9, "bold"), relief="flat", command=connect)
+    connectBtn.grid(row=2, column=0, columnspan=2, pady=2, ipady=3, sticky="ew")
 
-    fixBtn = tk.Button(ventana, text="fijar heading", bg="dark orange", command=fixHeading)
-    fixBtn.grid(row=3, column=0, padx=5, pady=5, sticky="nsew")
+    armBtn = tk.Button(leftPanel, text="Armar", bg=ACCENT_ORANGE, fg="black",
+                       font=("Segoe UI", 9, "bold"), relief="flat", state=tk.DISABLED, command=arm)
+    armBtn.grid(row=3, column=0, padx=(0, 3), pady=2, ipady=3, sticky="ew")
 
-    unfixBtn = tk.Button(ventana, text="desfijar heading", bg="dark orange", command=unfixHeading)
-    unfixBtn.grid(row=3, column=1, padx=5, pady=5, sticky="nsew")
+    takeOffBtn = tk.Button(leftPanel, text="Despegar (5m)", bg=ACCENT_ORANGE, fg="black",
+                           font=("Segoe UI", 9, "bold"), relief="flat", state=tk.DISABLED, command=takeoff)
+    takeOffBtn.grid(row=3, column=1, padx=(3, 0), pady=2, ipady=3, sticky="ew")
 
-    gradesSldr = tk.Scale(ventana, label="Grados:", resolution=5, from_=0, to=360, tickinterval=45,
-                          orient=tk.HORIZONTAL, command=changeHeading)
-    gradesSldr.grid(row=4, column=0, columnspan=2, padx=5, pady=5, sticky="nsew")
+    landBtn = tk.Button(leftPanel, text="Aterrizar", bg=ACCENT_ORANGE, fg="black",
+                        font=("Segoe UI", 9, "bold"), relief="flat", state=tk.DISABLED, command=land)
+    landBtn.grid(row=4, column=0, padx=(0, 3), pady=2, ipady=3, sticky="ew")
 
-    landBtn = tk.Button(ventana, text="aterrizar", bg="dark orange", command=land)
-    landBtn.grid(row=5, column=0, padx=5, pady=5, sticky="nsew")
+    RTLBtn = tk.Button(leftPanel, text="RTL (Casa)", bg=ACCENT_RED, fg="white",
+                       font=("Segoe UI", 9, "bold"), relief="flat", state=tk.DISABLED, command=RTL)
+    RTLBtn.grid(row=4, column=1, padx=(3, 0), pady=2, ipady=3, sticky="ew")
 
-    RTLBtn = tk.Button(ventana, text="RTL", bg="dark orange", command=RTL)
-    RTLBtn.grid(row=5, column=1, padx=5, pady=5, sticky="nsew")
+    # 2. Rumbo y Velocidad
+    fixBtn = tk.Button(leftPanel, text="Fijar Heading", bg=BG_CARD, fg=FG_TEXT, relief="flat", command=fixHeading)
+    fixBtn.grid(row=5, column=0, padx=(0, 3), pady=3, ipady=2, sticky="ew")
 
-    navFrame = tk.LabelFrame(ventana, text="Navegación")
-    navFrame.grid(row=6, column=0, columnspan=2, padx=20, pady=5, sticky="nsew")
+    unfixBtn = tk.Button(leftPanel, text="Desfijar Heading", bg=BG_CARD, fg=FG_TEXT, relief="flat", command=unfixHeading)
+    unfixBtn.grid(row=5, column=1, padx=(3, 0), pady=3, ipady=2, sticky="ew")
+
+    gradesSldr = tk.Scale(leftPanel, label="Rumbo / Heading (°):", resolution=5, from_=0, to=360, tickinterval=90,
+                          orient=tk.HORIZONTAL, bg=BG_PANEL, fg=FG_TEXT, highlightthickness=0,
+                          troughcolor=BG_CARD, command=changeHeading)
+    gradesSldr.grid(row=6, column=0, pady=1, sticky="ew")
+
+    speedSldr = tk.Scale(leftPanel, label="Velocidad (m/s):", resolution=1, from_=1, to=20, tickinterval=5,
+                         orient=tk.HORIZONTAL, bg=BG_PANEL, fg=FG_TEXT, highlightthickness=0,
+                         troughcolor=BG_CARD, command=changeNavSpeed)
+    speedSldr.grid(row=6, column=1, pady=1, sticky="ew")
+
+    # ================= SECCIÓN DEDICADA A NAVEGACIÓN =================
+    navSection = tk.LabelFrame(leftPanel, text="CENTRO DE NAVEGACIÓN", bg=BG_PANEL, fg=ACCENT_BLUE,
+                               font=("Segoe UI", 9, "bold"), padx=6, pady=6)
+    navSection.grid(row=7, column=0, columnspan=2, pady=6, sticky="ew")
+    navSection.columnconfigure(0, weight=3)
+    navSection.columnconfigure(1, weight=2)
+
+    compassFrame = tk.LabelFrame(navSection, text="Brújula (Absoluto)", bg=BG_PANEL, fg=FG_MUTED, padx=4, pady=4)
+    compassFrame.grid(row=0, column=0, padx=(0, 4), pady=(0, 6), sticky="nsew")
     for i in range(3):
-        navFrame.rowconfigure(i, weight=1)
-        navFrame.columnconfigure(i, weight=1)
+        compassFrame.columnconfigure(i, weight=1)
+        compassFrame.rowconfigure(i, weight=1)
 
-    NWBtn = tk.Button(navFrame, text="NW", bg="dark orange", command=lambda: go("NorthWest", NWBtn))
-    NWBtn.grid(row=0, column=0, padx=2, pady=2, sticky="nsew")
+    c_cfg = {"bg": ACCENT_ORANGE, "fg": "black", "font": ("Segoe UI", 8, "bold"), "relief": "flat", "width": 5}
 
-    NoBtn = tk.Button(navFrame, text="No", bg="dark orange", command=lambda: go("North", NoBtn))
-    NoBtn.grid(row=0, column=1, padx=2, pady=2, sticky="nsew")
+    NOBtn = tk.Button(compassFrame, text="NO", command=lambda: go("NorthWest", NOBtn), **c_cfg)
+    NOBtn.grid(row=0, column=0, padx=2, pady=2, ipady=5, sticky="nsew")
+    NBtn = tk.Button(compassFrame, text="N", command=lambda: go("North", NBtn), **c_cfg)
+    NBtn.grid(row=0, column=1, padx=2, pady=2, ipady=5, sticky="nsew")
+    NEBtn = tk.Button(compassFrame, text="NE", command=lambda: go("NorthEast", NEBtn), **c_cfg)
+    NEBtn.grid(row=0, column=2, padx=2, pady=2, ipady=5, sticky="nsew")
 
-    NEBtn = tk.Button(navFrame, text="NE", bg="dark orange", command=lambda: go("NorthEast", NEBtn))
-    NEBtn.grid(row=0, column=2, padx=2, pady=2, sticky="nsew")
+    OBtn = tk.Button(compassFrame, text="O", command=lambda: go("West", OBtn), **c_cfg)
+    OBtn.grid(row=1, column=0, padx=2, pady=2, ipady=5, sticky="nsew")
+    stopCompBtn = tk.Button(compassFrame, text="STOP", bg=ACCENT_RED, fg="white", font=("Segoe UI", 8, "bold"),
+                            relief="flat", command=lambda: go("Stop"))
+    stopCompBtn.grid(row=1, column=1, padx=2, pady=2, ipady=5, sticky="nsew")
+    EBtn = tk.Button(compassFrame, text="E", command=lambda: go("East", EBtn), **c_cfg)
+    EBtn.grid(row=1, column=2, padx=2, pady=2, ipady=5, sticky="nsew")
 
-    WeBtn = tk.Button(navFrame, text="We", bg="dark orange", command=lambda: go("West", WeBtn))
-    WeBtn.grid(row=1, column=0, padx=2, pady=2, sticky="nsew")
+    SOBtn = tk.Button(compassFrame, text="SO", command=lambda: go("SouthWest", SOBtn), **c_cfg)
+    SOBtn.grid(row=2, column=0, padx=2, pady=2, ipady=5, sticky="nsew")
+    SBtn = tk.Button(compassFrame, text="S", command=lambda: go("South", SBtn), **c_cfg)
+    SBtn.grid(row=2, column=1, padx=2, pady=2, ipady=5, sticky="nsew")
+    SEBtn = tk.Button(compassFrame, text="SE", command=lambda: go("SouthEast", SEBtn), **c_cfg)
+    SEBtn.grid(row=2, column=2, padx=2, pady=2, ipady=5, sticky="nsew")
 
-    StopBtn = tk.Button(navFrame, text="St", bg="dark orange", command=lambda: go("Stop", StopBtn))
-    StopBtn.grid(row=1, column=1, padx=2, pady=2, sticky="nsew")
+    vertFrame = tk.LabelFrame(navSection, text="Altitud (Vertical)", bg=BG_PANEL, fg=FG_MUTED, padx=4, pady=4)
+    vertFrame.grid(row=0, column=1, padx=(4, 0), pady=(0, 6), sticky="nsew")
+    vertFrame.columnconfigure(0, weight=1)
+    for i in range(3):
+        vertFrame.rowconfigure(i, weight=1)
 
-    EaBtn = tk.Button(navFrame, text="Ea", bg="dark orange", command=lambda: go("East", EaBtn))
-    EaBtn.grid(row=1, column=2, padx=2, pady=2, sticky="nsew")
+    upBtn = tk.Button(vertFrame, text="▲ Subir (↑)", bg="#00B0FF", fg="black",
+                      font=("Segoe UI", 8, "bold"), relief="flat", command=lambda: go("Up", upBtn))
+    upBtn.grid(row=0, column=0, padx=2, pady=2, ipady=5, sticky="nsew")
 
-    SWBtn = tk.Button(navFrame, text="SW", bg="dark orange", command=lambda: go("Down", SWBtn))
-    SWBtn.grid(row=2, column=0, padx=2, pady=2, sticky="nsew")
+    stopVertBtn = tk.Button(vertFrame, text="STOP", bg=ACCENT_RED, fg="white",
+                            font=("Segoe UI", 8, "bold"), relief="flat", command=lambda: go("Stop"))
+    stopVertBtn.grid(row=1, column=0, padx=2, pady=2, ipady=5, sticky="nsew")
 
-    SoBtn = tk.Button(navFrame, text="So", bg="dark orange", command=lambda: go("South", SoBtn))
-    SoBtn.grid(row=2, column=1, padx=2, pady=2, sticky="nsew")
+    downBtn = tk.Button(vertFrame, text="▼ Bajar (↓)", bg="#00B0FF", fg="black",
+                        font=("Segoe UI", 8, "bold"), relief="flat", command=lambda: go("Down", downBtn))
+    downBtn.grid(row=2, column=0, padx=2, pady=2, ipady=5, sticky="nsew")
 
-    SEBtn = tk.Button(navFrame, text="SE", bg="dark orange", command=lambda: go("Up", SEBtn))
-    SEBtn.grid(row=2, column=2, padx=2, pady=2, sticky="nsew")
+    relFrame = tk.LabelFrame(navSection, text="Control Relativo al Dron (WASD + Giro Q/E)",
+                             bg=BG_PANEL, fg=FG_MUTED, padx=4, pady=4)
+    relFrame.grid(row=1, column=0, columnspan=2, sticky="ew")
+    for i in range(3):
+        relFrame.columnconfigure(i, weight=1)
 
-    speedSldr = tk.Scale(ventana, label="Velocidad (m/s):", resolution=1, from_=0, to=20, tickinterval=5,
-                         orient=tk.HORIZONTAL, command=changeNavSpeed)
-    speedSldr.grid(row=7, column=0, columnspan=2, padx=5, pady=5, sticky="nsew")
+    r_cfg = {"bg": BG_CARD, "fg": FG_TEXT, "font": ("Segoe UI", 8, "bold"), "relief": "flat"}
 
-    StartTelemBtn = tk.Button(ventana, text="Empezar a enviar telemetría", bg="dark orange", command=startTelem)
-    StartTelemBtn.grid(row=8, column=0, padx=5, pady=5, sticky="nsew")
+    yawLeftBtn = tk.Button(relFrame, text="↺ -5° (Q)", bg=BG_MAIN, fg=FG_MUTED, font=("Segoe UI", 8),
+                           relief="flat", command=lambda: rotar_yaw(-5))
+    yawLeftBtn.grid(row=0, column=0, padx=2, pady=2, ipady=4, sticky="ew")
 
-    StopTelemBtn = tk.Button(ventana, text="Parar de enviar telemetría", bg="dark orange", command=stopTelem)
-    StopTelemBtn.grid(row=8, column=1, padx=5, pady=5, sticky="nsew")
+    fwdBtn = tk.Button(relFrame, text="▲ Adelante (W)", command=lambda: go_relativo("Forward", fwdBtn), **r_cfg)
+    fwdBtn.grid(row=0, column=1, padx=2, pady=2, ipady=4, sticky="ew")
 
-    telemetryFrame = tk.LabelFrame(ventana, text="Telemetría")
-    telemetryFrame.grid(row=9, column=0, columnspan=2, padx=10, pady=10, sticky="nsew")
-    telemetryFrame.rowconfigure(0, weight=1)
-    telemetryFrame.rowconfigure(1, weight=1)
+    yawRightBtn = tk.Button(relFrame, text="↻ +5° (E)", bg=BG_MAIN, fg=FG_MUTED, font=("Segoe UI", 8),
+                            relief="flat", command=lambda: rotar_yaw(5))
+    yawRightBtn.grid(row=0, column=2, padx=2, pady=2, ipady=4, sticky="ew")
+
+    leftBtn = tk.Button(relFrame, text="◄ Izquierda (A)", command=lambda: go_relativo("Left", leftBtn), **r_cfg)
+    leftBtn.grid(row=1, column=0, padx=2, pady=2, ipady=4, sticky="ew")
+
+    backBtn = tk.Button(relFrame, text="▼ Atrás (S)", command=lambda: go_relativo("Back", backBtn), **r_cfg)
+    backBtn.grid(row=1, column=1, padx=2, pady=2, ipady=4, sticky="ew")
+
+    rightBtn = tk.Button(relFrame, text="Derecha (D) ►", command=lambda: go_relativo("Right", rightBtn), **r_cfg)
+    rightBtn.grid(row=1, column=2, padx=2, pady=2, ipady=4, sticky="ew")
+
+    # 4. Telemetría en Panel
+    StartTelemBtn = tk.Button(leftPanel, text="Mostrar Telemetría", bg=BG_CARD, fg=FG_TEXT, relief="flat", command=startTelem)
+    StartTelemBtn.grid(row=8, column=0, padx=(0, 3), pady=3, ipady=2, sticky="ew")
+
+    StopTelemBtn = tk.Button(leftPanel, text="Ocultar Telemetría", bg=ACCENT_RED, fg="white", relief="flat", command=stopTelem)
+    StopTelemBtn.grid(row=8, column=1, padx=(3, 0), pady=3, ipady=2, sticky="ew")
+
+    telemetryFrame = tk.LabelFrame(leftPanel, text="Datos en Vivo", bg=BG_PANEL, fg=FG_MUTED, padx=4, pady=4)
+    telemetryFrame.grid(row=9, column=0, columnspan=2, pady=2, sticky="nsew")
+    leftPanel.rowconfigure(9, weight=1)
     for i in range(3):
         telemetryFrame.columnconfigure(i, weight=1)
 
-    tk.Label(telemetryFrame, text='Altitud').grid(row=0, column=0, padx=5, pady=5, sticky="nsew")
-    tk.Label(telemetryFrame, text='Heading').grid(row=0, column=1, padx=5, pady=5, sticky="nsew")
-    tk.Label(telemetryFrame, text='Speed').grid(row=0, column=2, padx=5, pady=5, sticky="nsew")
+    def crear_celda_telem(parent, r, c, titulo):
+        card = tk.Frame(parent, bg=BG_CARD, padx=4, pady=3)
+        card.grid(row=r, column=c, padx=3, pady=2, sticky="nsew")
+        tk.Label(card, text=titulo, font=("Segoe UI", 8), bg=BG_CARD, fg=FG_MUTED).pack()
+        lbl = tk.Label(card, text="--", font=("Segoe UI", 10, "bold"), bg=BG_CARD, fg=FG_TEXT)
+        lbl.pack()
+        return lbl
 
-    altShowLbl = tk.Label(telemetryFrame, text='')
-    altShowLbl.grid(row=1, column=0, padx=5, pady=5, sticky="nsew")
+    altShowLbl = crear_celda_telem(telemetryFrame, 0, 0, "Altitud")
+    headingShowLbl = crear_celda_telem(telemetryFrame, 0, 1, "Heading")
+    speedShowLbl = crear_celda_telem(telemetryFrame, 0, 2, "Velocidad")
+    batShowLbl = crear_celda_telem(telemetryFrame, 1, 0, "Batería")
+    distHomeLbl = crear_celda_telem(telemetryFrame, 1, 1, "Dist. Home")
+    modeShowLbl = crear_celda_telem(telemetryFrame, 1, 2, "Modo")
 
-    headingShowLbl = tk.Label(telemetryFrame, text='')
-    headingShowLbl.grid(row=1, column=1, padx=5, pady=5, sticky="nsew")
+    # ================= PANEL DERECHO (MAPA + TOOLBAR) =================
+    rightPanel = tk.Frame(ventana, bg=BG_MAIN, padx=8, pady=8)
+    rightPanel.grid(row=0, column=1, sticky="nsew")
+    rightPanel.rowconfigure(1, weight=1)
+    rightPanel.columnconfigure(0, weight=1)
 
-    speedShowLbl = tk.Label(telemetryFrame, text='')
-    speedShowLbl.grid(row=1, column=2, padx=5, pady=5, sticky="nsew")
+    mapToolbar = tk.Frame(rightPanel, bg=BG_PANEL, padx=6, pady=6)
+    mapToolbar.grid(row=0, column=0, pady=(0, 6), sticky="ew")
 
-    # --- MAPA DERECHA (Columna 2, ocupa las 10 filas) ---
-    map_widget = tkintermapview.TkinterMapView(ventana, width=600, height=650, corner_radius=0)
-    map_widget.grid(row=0, column=2, rowspan=10, padx=10, pady=10, sticky="nsew")
+    btnFollow = tk.Button(mapToolbar, text="Seguir Dron: ON", bg=ACCENT_BLUE, fg="white",
+                          font=("Segoe UI", 8, "bold"), relief="flat", command=toggle_seguir_dron)
+    btnFollow.pack(side=tk.LEFT, padx=3, ipady=3, ipadx=6)
 
-    # Usamos OpenStreetMap por defecto (más fiable que Google sin API key)
+    btnLayer = tk.Button(mapToolbar, text="Mapa: Callejero", bg=BG_CARD, fg=FG_TEXT,
+                         font=("Segoe UI", 8), relief="flat", command=toggle_capa_mapa)
+    btnLayer.pack(side=tk.LEFT, padx=3, ipady=3, ipadx=6)
+
+    btnClearPath = tk.Button(mapToolbar, text="Limpiar Ruta", bg=BG_CARD, fg=FG_TEXT,
+                             font=("Segoe UI", 8), relief="flat", command=limpiar_trayectoria)
+    btnClearPath.pack(side=tk.LEFT, padx=3, ipady=3, ipadx=6)
+
+    # Controles de Misión a la derecha de la barra
+    btnClearMission = tk.Button(mapToolbar, text="Borrar Todos", bg=BG_CARD, fg=FG_TEXT,
+                                font=("Segoe UI", 8), relief="flat", command=limpiar_mision)
+    btnClearMission.pack(side=tk.RIGHT, padx=2, ipady=3, ipadx=6)
+
+    btnUndoWP = tk.Button(mapToolbar, text="Borrar Último WP", bg=BG_CARD, fg=FG_TEXT,
+                          font=("Segoe UI", 8), relief="flat", state=tk.DISABLED, command=borrar_ultimo_waypoint)
+    btnUndoWP.pack(side=tk.RIGHT, padx=2, ipady=3, ipadx=6)
+
+    btnRunMission = tk.Button(mapToolbar, text="Ejecutar Misión", bg=ACCENT_GREEN, fg="black",
+                              font=("Segoe UI", 8, "bold"), relief="flat", state=tk.DISABLED, command=ejecutar_mision)
+    btnRunMission.pack(side=tk.RIGHT, padx=2, ipady=3, ipadx=6)
+
+    btnPlanMode = tk.Button(mapToolbar, text="Planificar Misión", bg=BG_CARD, fg=FG_TEXT,
+                            font=("Segoe UI", 8, "bold"), relief="flat", command=toggle_modo_mision)
+    btnPlanMode.pack(side=tk.RIGHT, padx=2, ipady=3, ipadx=6)
+
+    map_widget = tkintermapview.TkinterMapView(rightPanel, corner_radius=6)
+    map_widget.grid(row=1, column=0, sticky="nsew")
     map_widget.set_position(41.2764, 1.9886)
     map_widget.set_zoom(16)
+
+    map_widget.add_right_click_menu_command(label="Volar aquí (GoTo)", command=volar_a_coordenada, pass_coords=True)
+    map_widget.add_right_click_menu_command(label="Establecer Casa (Home) aquí", command=establecer_home_en_mapa,
+                                            pass_coords=True)
+    map_widget.add_right_click_menu_command(label="Eliminar WP cercano", command=borrar_waypoint_cercano,
+                                            pass_coords=True)
+    map_widget.add_left_click_map_command(on_map_left_click)
+
+    # --- LEYENDA COMPACTA EN LA ESQUINA INFERIOR IZQUIERDA DEL MAPA ---
+    legendFrame = tk.Frame(map_widget, bg=BG_PANEL, padx=8, pady=6, highlightbackground=BG_CARD, highlightthickness=1)
+    legendFrame.place(relx=0.015, rely=0.98, anchor="sw")
+
+    tk.Label(legendFrame, text="LEYENDA", font=("Segoe UI", 7, "bold"), bg=BG_PANEL, fg=FG_MUTED).pack(anchor="w",
+                                                                                                       pady=(0, 2))
+
+    items_leyenda = [
+        ("#00B0FF", "Trayectoria recorrida"),
+        (ACCENT_RED, "Rumbo morro (Heading)"),
+        (ACCENT_GREEN, "Dirección avance (Track)"),
+        (ACCENT_YELLOW, "Ruta de misión (WPs)")
+    ]
+    for color_linea, texto_item in items_leyenda:
+        fila = tk.Frame(legendFrame, bg=BG_PANEL)
+        fila.pack(anchor="w", pady=1)
+        tk.Frame(fila, bg=color_linea, width=14, height=3).pack(side=tk.LEFT, padx=(0, 6))
+        tk.Label(fila, text=texto_item, font=("Segoe UI", 8), bg=BG_PANEL, fg=FG_TEXT).pack(side=tk.LEFT)
+
     return ventana
 
 
 if __name__ == "__main__":
     ventana = crear_ventana()
     ventana.mainloop()
+    if dron:
+        try:
+            dron.stop_sending_telemetry_info()
+        except Exception:
+            pass

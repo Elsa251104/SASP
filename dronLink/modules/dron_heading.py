@@ -3,12 +3,10 @@ import threading
 from pymavlink import mavutil
 import pymavlink.dialects.v20.all as dialect
 
-def _checkHeadingReached (self, msg, absoluteDegrees):
-    heading =float (msg.hdg/ 100)
-    if abs(heading-absoluteDegrees) < 5:
-        return True
-    else:
-        return False
+def _checkHeadingReached (msg, target_degrees):
+    heading = float(msg.hdg / 100)
+    diff = abs((heading - target_degrees + 180) % 360 - 180)
+    return diff < 5
 
 
 def fixHeading (self):
@@ -33,6 +31,8 @@ def unfixHeading (self):
 def _changeHeading (self, absoluteDegrees, callback=None, params = None):
     # para cambiar el heading en necesario detener el modo navegación
     self._stopGo()
+    diff = (absoluteDegrees - self.heading + 360) % 360
+    direction = 1 if diff <= 180 else -1
     self.vehicle.mav.command_long_send(
         self.vehicle.target_system,
         self.vehicle.target_component,
@@ -40,7 +40,7 @@ def _changeHeading (self, absoluteDegrees, callback=None, params = None):
         0,
         absoluteDegrees,  # param 1, yaw in degrees
         15, # param 2, yaw speed deg/s
-        1, # param 3, direction -1 ccw, 1 cw
+        direction, # param 3, direction -1 ccw, 1 cw
         0, # param 4, relative offset 1, absolute angle 0
         0, 0, 0, 0) # not used
     if self.verbose:
@@ -48,8 +48,7 @@ def _changeHeading (self, absoluteDegrees, callback=None, params = None):
     # espero hasta que haya alcanzado la orientación indicada
     msg = self.message_handler.wait_for_message(
         'GLOBAL_POSITION_INT',
-        condition = self._checkHeadingReached,
-        params = absoluteDegrees
+        condition=lambda msg: _checkHeadingReached(msg, absoluteDegrees)
     )
     if self.verbose:
         logging.info("Cambio de heading completado")
@@ -93,8 +92,7 @@ def _rotate (self, offset,direction = 'cw', callback=None, params = None):
     # espero hasta que haya alcanzado la orientación indicada
     msg = self.message_handler.wait_for_message(
         'GLOBAL_POSITION_INT',
-        condition = self._checkHeadingReached,
-        params = finalHeading
+        condition=lambda msg: _checkHeadingReached(msg, finalHeading)
     )
     if self.verbose:
         logging.info("Rotación completada")
