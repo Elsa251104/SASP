@@ -26,6 +26,7 @@ ACCENT_PURPLE = "#7C4DFF"
 dron = None
 ventana = None
 map_widget = None
+vista_lateral = None
 drone_base_img = None
 home_icon_tk = None
 
@@ -148,6 +149,9 @@ def update_ui_telemetry(alt, heading, speed, lat, lon, battery, mode):
     global drone_marker, drone_path, heading_line, track_line, path_points, first_gps_fix
     global current_drone_coords, current_alt, current_heading, home_coords
 
+    vista_lateral.registrar(lat, lon, alt)
+    if not isinstance(alt, (int, float)) or not math.isfinite(alt):
+        alt = 0
     current_alt = alt if alt > 0.5 else 5.0
     current_heading = heading
 
@@ -227,7 +231,7 @@ def update_ui_telemetry(alt, heading, speed, lat, lon, battery, mode):
 
 
 def showTelemetryInfo(telemetry_info):
-    alt = telemetry_info.get('alt', 0)
+    alt = telemetry_info.get('alt')
     heading = telemetry_info.get('heading', 0)
     speed = telemetry_info.get('groundSpeed', 0)
     lat = telemetry_info.get('lat', None)
@@ -505,6 +509,7 @@ def toggle_capa_mapa():
 def limpiar_trayectoria():
     global path_points, drone_path
     path_points = []
+    vista_lateral.limpiar()
     if drone_path:
         drone_path.delete()
         drone_path = None
@@ -874,9 +879,132 @@ def crear_joystick_virtual(parent):
     return panel
 
 
+class VistaLateral(tk.Frame):
+    """Perfil de la trayectoria GPS en un plano vertical local."""
+    def __init__(self, parent):
+        super().__init__(parent, bg=BG_PANEL, padx=8, pady=4)
+        cabecera = tk.Frame(self, bg=BG_PANEL)
+        cabecera.pack(fill="x")
+        tk.Label(cabecera, text="Vista lateral", bg=BG_PANEL, fg=FG_TEXT,
+                 font=("Segoe UI", 10, "bold")).pack(side="left")
+        self.altitud = tk.Label(cabecera, bg=BG_PANEL, fg=FG_MUTED)
+        self.altitud.pack(side="left", padx=12)
+        self.alternar = tk.Button(cabecera, text="Ocultar", command=self.alternar_vista,
+                                  bg=BG_CARD, fg=FG_TEXT, relief="flat")
+        self.alternar.pack(side="right", padx=(6, 0))
+        self.eje = tk.IntVar(self, value=0)
+        for indice, nombre in ((1, "Sur–Norte"), (0, "Oeste–Este")):
+            tk.Radiobutton(cabecera, text=nombre, variable=self.eje, value=indice,
+                           command=self.redibujar, indicatoron=False, bg=BG_CARD, fg=FG_TEXT,
+                           selectcolor=ACCENT_BLUE, relief="flat").pack(side="right", padx=1)
+        self.grafico = tk.Canvas(self, height=142, width=1, bg=BG_MAIN, highlightthickness=0)
+        self.grafico.pack(fill="x", pady=(4, 0))
+        self.grafico.bind("<Configure>", self.redibujar)
+        self.grafico.bind("<Map>", self.redibujar)
+        self.limpiar()
+
+    def limpiar(self):
+        self.origen = None
+        self.puntos = []
+        self.limites = None
+        self.altitud.config(text="")
+        self.redibujar()
+
+    def alternar_vista(self):
+        if self.grafico.winfo_manager():
+            self.grafico.pack_forget()
+            self.alternar.config(text="Mostrar")
+        else:
+            self.grafico.pack(fill="x", pady=(4, 0))
+            self.alternar.config(text="Ocultar")
+            self.redibujar()
+
+    def registrar(self, lat, lon, alt):
+        if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in (lat, lon, alt)):
+            return
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180) or (lat == 0 and lon == 0):
+            return
+        if self.origen is None:
+            self.origen = (lat, lon)
+        lat0, lon0 = self.origen
+        delta_lon = (lon - lon0 + 180) % 360 - 180
+        este = 6371000 * math.radians(delta_lon) * math.cos(math.radians(lat0))
+        norte = 6371000 * math.radians(lat - lat0)
+        punto = (este, norte, alt)
+        if self.puntos and punto == self.puntos[-1]:
+            return
+        self.puntos.append(punto)
+        self.altitud.config(text=f"Altitud relativa: {alt:.1f} m")
+        if not self.grafico.winfo_ismapped():
+            return
+        eje = self.eje.get()
+        if self.limites is not None:
+            xmin, xmax, ymin, ymax = self.limites
+            if xmin <= punto[eje] <= xmax and ymin <= alt <= ymax:
+                anterior = self.puntos[-2]
+                ultimo = self.pixel(punto[eje], alt)
+                self.grafico.create_line(*self.pixel(anterior[eje], anterior[2]), *ultimo,
+                                         fill="#00B0FF", width=2)
+                self.marcar(*ultimo)
+                return
+        self.redibujar()
+
+    @staticmethod
+    def escala(minimo, maximo, divisiones):
+        paso_bruto = (maximo - minimo) / divisiones
+        unidad = 10 ** math.floor(math.log10(paso_bruto))
+        paso = next(n for n in (1, 2, 5, 10) if n * unidad >= paso_bruto) * unidad
+        return math.floor(minimo / paso) * paso, math.ceil(maximo / paso) * paso, paso
+
+    def pixel(self, x, y):
+        xmin, xmax, ymin, ymax = self.limites
+        ancho = self.grafico.winfo_width() - 69
+        alto = self.grafico.winfo_height() - 48
+        return 49 + (x - xmin) * ancho / (xmax - xmin), 13 + (ymax - y) * alto / (ymax - ymin)
+
+    def marcar(self, x, y):
+        self.grafico.coords("posicion", x - 4, y - 4, x + 4, y + 4)
+        self.grafico.tag_raise("posicion")
+
+    def redibujar(self, event=None):
+        g = self.grafico
+        g.delete("all")
+        self.limites = None
+        ancho, alto = g.winfo_width(), g.winfo_height()
+        if ancho < 120 or alto < 75:
+            return
+        if not self.puntos:
+            g.create_text(ancho / 2, alto / 2, text="Esperando posición y altitud…", fill=FG_MUTED)
+            return
+        eje = self.eje.get()
+        xs = [p[eje] for p in self.puntos]
+        ys = [p[2] for p in self.puntos]
+        xmin, xmax, dx = self.escala(min(-5, min(xs)), max(5, max(xs)), 6)
+        ymin, ymax, dy = self.escala(min(0, min(ys)), max(5, max(ys)), 4)
+        self.limites = xmin, xmax, ymin, ymax
+        for i in range(round((ymax - ymin) / dy) + 1):
+            valor = ymin + i * dy
+            x, y = self.pixel(xmin, valor)
+            g.create_line(x, y, ancho - 20, y, fill=FG_MUTED if valor == 0 else BG_CARD)
+            g.create_text(x - 6, y, text=f"{valor:g} m", anchor="e", fill=FG_MUTED)
+        for i in range(round((xmax - xmin) / dx) + 1):
+            valor = xmin + i * dx
+            x, y = self.pixel(valor, ymin)
+            g.create_line(x, 13, x, y, fill=BG_CARD)
+            g.create_text(x, y + 3, text=f"{valor:g}", anchor="n", fill=FG_MUTED)
+        orientacion = "Oeste → Este" if eje == 0 else "Sur → Norte"
+        g.create_text(ancho / 2, alto - 2, anchor="s", fill=FG_MUTED,
+                      text=f"{orientacion} · metros desde el primer punto")
+        trazo = [n for x, y in zip(xs, ys) for n in self.pixel(x, y)]
+        if len(trazo) >= 4:
+            g.create_line(trazo, fill="#00B0FF", width=2)
+        g.create_oval(0, 0, 0, 0, tags="posicion", fill=ACCENT_ORANGE, outline=FG_TEXT)
+        self.marcar(*trazo[-2:])
+
+
 # --- INTERFAZ PRINCIPAL ---
 def crear_ventana():
-    global dron, ventana, map_widget, drone_base_img, home_icon_tk
+    global dron, ventana, map_widget, drone_base_img, home_icon_tk, vista_lateral
     global connectBtn, armBtn, takeOffBtn, landBtn, RTLBtn, statusLbl
     global gradesSldr, speedSldr, StartTelemBtn, StopTelemBtn
     global altShowLbl, headingShowLbl, speedShowLbl, batShowLbl, distHomeLbl, modeShowLbl
@@ -1125,6 +1253,9 @@ def crear_ventana():
     map_widget.grid(row=1, column=0, sticky="nsew")
     map_widget.set_position(41.2764, 1.9886)
     map_widget.set_zoom(16)
+
+    vista_lateral = VistaLateral(rightPanel)
+    vista_lateral.grid(row=2, column=0, sticky="ew", pady=(5, 0))
 
     map_widget.add_right_click_menu_command(label="Volar aquí (GoTo)", command=volar_a_coordenada, pass_coords=True)
     map_widget.add_right_click_menu_command(label="Establecer Casa (Home) aquí", command=establecer_home_en_mapa,
