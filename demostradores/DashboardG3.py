@@ -732,6 +732,148 @@ def on_key_press(event):
         RTL()
 
 
+def crear_joystick_virtual(parent):
+    panel = tk.LabelFrame(parent, text="Joystick virtual", bg=BG_PANEL, fg=FG_MUTED)
+    panel.columnconfigure(0, weight=1)
+    panel.columnconfigure(1, weight=1)
+    panel.rowconfigure(0, weight=1)
+    pad = tk.Canvas(panel, width=110, height=104, bg=BG_PANEL, highlightthickness=0)
+    pad.grid(row=0, column=0, sticky="nsew")
+    lectura = tk.Label(panel, text="Centrado · 0 %", width=16, height=2, wraplength=135,
+                       anchor="w", justify="left", font=("Segoe UI", 10, "bold"), bg=BG_PANEL, fg=FG_TEXT)
+    lectura.grid(row=0, column=1, sticky="w")
+
+    direcciones = ("Adelante", "Adelante-derecha", "Derecha", "Atrás-derecha",
+                   "Atrás", "Atrás-izquierda", "Izquierda", "Adelante-izquierda")
+    arrastrando = False
+    cx = cy = recorrido = radio_pomo = 0
+
+    enlace = None
+    proximo_envio = None
+    adelante = derecha = 0.0
+
+    def vuelo_manual_disponible():
+        if enlace is None or enlace is not getattr(dron, "vehicle", None):
+            return False
+        posicion = enlace.messages.get("GLOBAL_POSITION_INT")
+        return (dron.state in ("connected", "armed", "flying") and
+                enlace.flightmode == "GUIDED" and enlace.motors_armed() and
+                posicion is not None and posicion.relative_alt > 500 and
+                enlace.time_since("GLOBAL_POSITION_INT") < 3 and enlace.time_since("HEARTBEAT") < 3)
+
+    def enviar_velocidad(frente, lateral):
+        # Velocidad en los ejes del dron; velocidad vertical y giro solicitados a cero.
+        enlace.mav.set_position_target_local_ned_send(
+            0, enlace.target_system, enlace.target_component,
+            mavutil.mavlink.MAV_FRAME_BODY_OFFSET_NED, 0x05C7,
+            0, 0, 0, frente, lateral, 0, 0, 0, 0, 0, 0)
+
+    def detener_envio():
+        nonlocal proximo_envio
+        if proximo_envio is None:
+            return
+        pad.after_cancel(proximo_envio)
+        proximo_envio = None
+        if enlace is getattr(dron, "vehicle", None) and enlace.flightmode == "GUIDED":
+            try:
+                enviar_velocidad(0, 0)
+            except (OSError, ValueError) as error:
+                statusLbl.config(text=f"Joystick: {error}", fg=ACCENT_RED)
+
+    def emitir():
+        nonlocal proximo_envio
+        if not vuelo_manual_disponible():
+            centrar()
+            statusLbl.config(text="Joystick en pausa: revisa el modo y la telemetría", fg=ACCENT_YELLOW)
+            return
+        limite = float(speedSldr.get())
+        try:
+            enviar_velocidad(adelante * limite, derecha * limite)
+        except (OSError, ValueError) as error:
+            centrar()
+            statusLbl.config(text=f"Joystick: {error}", fg=ACCENT_RED)
+            return
+        proximo_envio = pad.after(200, emitir)
+
+    def colocar_pomo(dx, dy):
+        x, y = cx + dx, cy + dy
+        pad.coords("pomo", x - radio_pomo, y - radio_pomo, x + radio_pomo, y + radio_pomo)
+
+    def centrar(event=None):
+        nonlocal arrastrando, enlace
+        detener_envio()
+        enlace = None
+        arrastrando = False
+        colocar_pomo(0, 0)
+        lectura.config(text="Centrado · 0 %")
+
+    def dibujar(event):
+        nonlocal cx, cy, recorrido, radio_pomo
+        cx, cy = event.width / 2, event.height / 2
+        radio = max(1, min(cx, cy) - 5)
+        radio_pomo = radio * 0.23
+        recorrido = radio - radio_pomo
+        pad.delete("all")
+        pad.create_oval(cx - radio, cy - radio, cx + radio, cy + radio, fill=BG_CARD, outline=FG_MUTED)
+        pad.create_line(cx - radio, cy, cx + radio, cy, fill=FG_MUTED, dash=(2, 4))
+        pad.create_line(cx, cy - radio, cx, cy + radio, fill=FG_MUTED, dash=(2, 4))
+        pad.create_oval(0, 0, 0, 0, tags="pomo", fill=ACCENT_BLUE, outline=FG_TEXT, width=2)
+        centrar()
+
+    def mover(event):
+        nonlocal adelante, derecha
+        if not arrastrando:
+            return
+        dx, dy = event.x - cx, event.y - cy
+        distancia = math.hypot(dx, dy)
+        if distancia <= max(2, recorrido * 0.06):
+            detener_envio()
+            colocar_pomo(0, 0)
+            lectura.config(text="Centrado · 0 %")
+            return
+        fraccion = min(distancia / recorrido, 1)
+        escala = fraccion * recorrido / distancia
+        colocar_pomo(dx * escala, dy * escala)
+        angulo = math.degrees(math.atan2(dx, -dy))
+        sector = math.floor((angulo + 22.5) / 45) % 8
+        lectura.config(text=f"{direcciones[sector]} · {fraccion * 100:.0f} %")
+        adelante, derecha = -dy * fraccion / distancia, dx * fraccion / distancia
+        if enlace is not None and proximo_envio is None:
+            if not vuelo_manual_disponible():
+                centrar()
+                return
+            # Ceder la navegación de los botones antes de iniciar este gesto.
+            dron._stopGo()
+            dron.direction = "Stop"
+            emitir()
+
+    def iniciar(event):
+        nonlocal arrastrando, enlace
+        if recorrido and math.hypot(event.x - cx, event.y - cy) <= recorrido + radio_pomo:
+            pad.focus_set()
+            enlace = getattr(dron, "vehicle", None)
+            if not vuelo_manual_disponible():
+                if enlace is not None:
+                    statusLbl.config(text="Joystick disponible en vuelo GUIDED con telemetría activa", fg=ACCENT_YELLOW)
+                enlace = None
+            arrastrando = True
+            mover(event)
+
+    def ceder_al_teclado(event):
+        if event.keysym.lower() in ("w", "a", "s", "d", "q", "e", "up", "down", "space", "r"):
+            centrar()
+
+    pad.bind("<KeyPress>", ceder_al_teclado)
+    pad.bind("<Destroy>", lambda event: detener_envio())
+    pad.bind("<Configure>", dibujar)
+    pad.bind("<ButtonPress-1>", iniciar)
+    pad.bind("<B1-Motion>", mover)
+    pad.bind("<ButtonRelease-1>", centrar)
+    pad.bind("<FocusOut>", centrar)
+    pad.bind("<Unmap>", centrar)
+    return panel
+
+
 # --- INTERFAZ PRINCIPAL ---
 def crear_ventana():
     global dron, ventana, map_widget, drone_base_img, home_icon_tk
@@ -899,7 +1041,6 @@ def crear_ventana():
 
     telemetryFrame = tk.LabelFrame(leftPanel, text="Datos en Vivo", bg=BG_PANEL, fg=FG_MUTED, padx=4, pady=4)
     telemetryFrame.grid(row=9, column=0, columnspan=2, pady=2, sticky="nsew")
-    leftPanel.rowconfigure(9, weight=1)
     for i in range(3):
         telemetryFrame.columnconfigure(i, weight=1)
 
@@ -917,6 +1058,30 @@ def crear_ventana():
     batShowLbl = crear_celda_telem(telemetryFrame, 1, 0, "Batería")
     distHomeLbl = crear_celda_telem(telemetryFrame, 1, 1, "Dist. Home")
     modeShowLbl = crear_celda_telem(telemetryFrame, 1, 2, "Modo")
+
+    joystick = crear_joystick_virtual(leftPanel)
+    compacto = None
+
+    def distribuir_paneles(event):
+        nonlocal compacto
+        if event.widget != leftPanel:
+            return
+        _, y, _, alto = leftPanel.grid_bbox(0, 8)
+        espacio = event.height - y - alto
+        juntos = espacio < telemetryFrame.winfo_reqheight() + 145
+        if compacto == juntos:
+            return
+        compacto = juntos
+        if juntos:
+            telemetryFrame.grid_configure(columnspan=1)
+            joystick.grid(row=9, column=1, columnspan=1, padx=(4, 0), pady=2, sticky="nsew")
+        else:
+            telemetryFrame.grid_configure(columnspan=2)
+            joystick.grid(row=10, column=0, columnspan=2, padx=0, pady=(2, 0), sticky="nsew")
+        leftPanel.rowconfigure(9, weight=int(juntos))
+        leftPanel.rowconfigure(10, weight=int(not juntos))
+
+    leftPanel.bind("<Configure>", distribuir_paneles)
 
     # ================= PANEL DERECHO (MAPA + TOOLBAR) =================
     rightPanel = tk.Frame(ventana, bg=BG_MAIN, padx=8, pady=8)
