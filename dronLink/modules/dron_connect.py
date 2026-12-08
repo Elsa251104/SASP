@@ -50,9 +50,9 @@ def _record_local_telemetry_info(self, msg):
 
 def _record_battery_info(self, msg):
     if msg:
-        self.voltage_battery =  msg.voltage_battery / 1000.0
-        self.current_battery = msg.current_battery / 100.0
-        self.battery_remaining = msg.battery_remaining
+        self.voltage_battery = None if msg.voltage_battery == 65535 else msg.voltage_battery / 1000.0
+        self.current_battery = None if msg.current_battery == -1 else msg.current_battery / 100.0
+        self.battery_remaining = None if msg.battery_remaining == -1 else msg.battery_remaining
 
 def _connect(self, connection_string, baud, callback=None, params=None):
     self.vehicle = mavutil.mavlink_connection(connection_string, baud)

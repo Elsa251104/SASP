@@ -197,7 +197,56 @@ En este repositorio se proporcionan cuatro aplicaciones que demuestran el uso de
 
 Los tres demostradores trabajan con el simulador SITL. Para trabajar con el dron real únicamente se necesita cambiar el string de conexión que se le pasa como parámetro al método connect.     
     
+### DashboardG3 en Windows
+
+DashboardG3 conserva el control del dron mediante DronLink y pymavlink. Para
+mantener sus dependencias separadas del resto del equipo, utiliza Python 3.13
+de 64 bits y un entorno virtual dedicado. Si no está instalado, puedes obtenerlo
+con el administrador oficial de Python (`py install 3.13`).
+
+Desde PowerShell, en la raíz del repositorio:
+
+```powershell
+py -3.13 -m venv .venv-dashboard-g3
+.\.venv-dashboard-g3\Scripts\python.exe -m pip install --only-binary=:all: -r .\requirements-dashboard-g3.txt
+.\.venv-dashboard-g3\Scripts\python.exe -m pip check
+.\.venv-dashboard-g3\Scripts\python.exe -m demostradores.DashboardG3
+```
+
+En las siguientes ejecuciones también puedes hacer doble clic en
+[iniciar_dashboard_g3.bat](./iniciar_dashboard_g3.bat). No es necesario activar
+el entorno ni cambiar la política de ejecución de PowerShell.
+
+El archivo [requirements-dashboard-g3.txt](./requirements-dashboard-g3.txt)
+incluye las dependencias de este dashboard, sin instalar las de otros
+demostradores. `--only-binary=:all:` exige paquetes precompilados y detiene la
+instalación si alguno no está disponible para el intérprete seleccionado.
+
+Un entorno virtual aísla dependencias, no es una máquina virtual ni una barrera
+de seguridad. Smart App Control sigue comprobando los archivos: estos pasos
+no autorizan archivos bloqueados ni garantizan que Windows acepte todos los
+paquetes. Si aparece otro bloqueo, conserva la protección y revisa ese evento.
+
+La ventana se abre sin conectar al dron. El botón **Conectar** utiliza
+`tcp:127.0.0.1:5763`, donde debe estar disponible el simulador SITL. El mapa
+requiere acceso a Internet para descargar sus imágenes.
+
+La telemetría de DashboardG3 se organiza en las pestañas **Vuelo** y
+**Batería y GPS**. Incluye modo de vuelo y estado separados, tensión, corriente,
+potencia eléctrica aproximada y coordenadas. Los datos no disponibles se muestran
+como `--`. Los botones de mostrar y ocultar no detienen la actualización del mapa.
+La presión y la detección de datos desactualizados aún no están implementadas.
+Véase [MEJORAS_TELEMETRIA.md](./MEJORAS_TELEMETRIA.md) para el alcance y las
+ampliaciones previstas.
+
+Pruebas de esta telemetría, sin conexión al dron:
+
+```powershell
+.\.venv-dashboard-g3\Scripts\python.exe -B -m unittest demostradores.test_dashboard_g3
+```
+
 ### Dashboard con comunicación directa
+
 Se trata de una aplicación que presenta al usuario una interfaz basada en botones que permiten realizar las operaciones básicas de control del dron (conectar, armar, despegar, navegar en diferentes direcciones, aterrizar, etc.). Utiliza el modo de comunicación directa. Por tanto, es la propia aplicación la que usa la clase Dron para comunicarse con el dron a través de la radio de telemetría.      
    
 En estos vídeos puede verse la aplicación en acción y el aspecto que tiene el código.   

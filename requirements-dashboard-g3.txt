@@ -1,0 +1,3 @@
+pymavlink==2.4.49
+pillow==11.3.0
+tkintermapview==1.32

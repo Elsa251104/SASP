@@ -2,8 +2,9 @@ import os
 import math
 import time
 import inspect
+import logging
 import tkinter as tk
-from tkinter import messagebox
+from tkinter import messagebox, ttk
 from dronLink.Dron import Dron
 import tkintermapview
 from PIL import Image, ImageDraw, ImageTk, ImageFont
@@ -58,6 +59,7 @@ mission_path = None
 previousBtns = []
 ultimo_giro_ts = 0.0
 actualizando_slider_yaw = False
+telemetry_labels = {}
 
 
 def calcular_distancia_metros(lat1, lon1, lat2, lon2):
@@ -144,25 +146,57 @@ def crear_icono_home_pequeno(size=26):
     return ImageTk.PhotoImage(img)
 
 
-def update_ui_telemetry(alt, heading, speed, lat, lon, battery, mode):
+def numero_telemetria(value, minimo=-math.inf, maximo=math.inf):
+    if value is None:
+        return None
+    if (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and minimo <= value <= maximo):
+        return value
+    logging.warning("Valor de telemetria no valido: %r (rango %s a %s)", value, minimo, maximo)
+    return None
+
+
+def update_ui_telemetry(telemetry_info):
     global drone_marker, drone_path, heading_line, track_line, path_points, first_gps_fix
     global current_drone_coords, current_alt, current_heading, home_coords
 
-    current_alt = alt if alt > 0.5 else 5.0
-    current_heading = heading
+    alt = numero_telemetria(telemetry_info.get('alt'))
+    heading = numero_telemetria(telemetry_info.get('heading'), 0, 359.99)
+    speed = numero_telemetria(telemetry_info.get('groundSpeed'), 0)
+    lat = numero_telemetria(telemetry_info.get('lat'), -90, 90)
+    lon = numero_telemetria(telemetry_info.get('lon', telemetry_info.get('lng')), -180, 180)
+    battery = numero_telemetria(
+        telemetry_info.get('battery_remaining', telemetry_info.get('battery', telemetry_info.get('bat'))), 0, 100)
+    voltage = numero_telemetria(telemetry_info.get('voltage_battery'), 0, 65.534)
+    current = numero_telemetria(telemetry_info.get('current_battery'), 0, 327.67)
+    mode = telemetry_info.get('flightMode', telemetry_info.get('mode'))
+    state = telemetry_info.get('state')
+
+    if alt is not None:
+        current_alt = alt if alt > 0.5 else 5.0
+    if heading is not None:
+        current_heading = heading
 
     if mostrar_datos_panel:
-        altShowLbl['text'] = f"{round(alt, 1)} m"
-        headingShowLbl['text'] = f"{int(heading)}°"
-        speedShowLbl['text'] = f"{round(speed, 1)} m/s"
-        batShowLbl['text'] = f"{battery}%" if battery is not None else "--"
-        modeShowLbl['text'] = str(mode)
-
-        if home_coords and lat and lon:
+        values = {
+            'alt': f"{alt:.1f} m" if alt is not None else "--",
+            'heading': f"{int(heading)}°" if heading is not None else "--",
+            'groundSpeed': f"{speed:.1f} m/s" if speed is not None else "--",
+            'battery_remaining': f"{battery:g}%" if battery is not None else "--",
+            'voltage_battery': f"{voltage:.2f} V" if voltage is not None else "--",
+            'current_battery': f"{current:.2f} A" if current is not None else "--",
+            'power': f"{voltage * current:.1f} W" if voltage is not None and current is not None else "--",
+            'lat': f"{lat:.6f}°" if lat is not None else "--",
+            'lon': f"{lon:.6f}°" if lon is not None else "--",
+            'flightMode': str(mode) if mode else "--",
+            'state': str(state) if state else "--",
+            'distance_home': "--",
+        }
+        if home_coords is not None and lat is not None and lon is not None:
             dist = calcular_distancia_metros(home_coords[0], home_coords[1], lat, lon)
-            distHomeLbl['text'] = f"{int(dist)} m"
-        else:
-            distHomeLbl['text'] = "--"
+            values['distance_home'] = f"{int(dist)} m"
+        for key, text in values.items():
+            telemetry_labels[key]['text'] = text
 
     if lat is not None and lon is not None and (lat != 0 or lon != 0):
         prev_coords = current_drone_coords
@@ -184,16 +218,20 @@ def update_ui_telemetry(alt, heading, speed, lat, lon, battery, mode):
                 drone_path.set_position_list(path_points)
 
         # 2. Línea ROJA: Hacia dónde mira el morro (Heading)
-        lat_punta, lon_punta = calcular_punto_destino(lat, lon, heading, distancia_m=25.0)
-        puntos_rumbo = [(lat, lon), (lat_punta, lon_punta)]
-        if heading_line is None:
-            heading_line = map_widget.set_path(puntos_rumbo, color=ACCENT_RED, width=2)
-        else:
-            heading_line.set_position_list(puntos_rumbo)
+        if heading is not None:
+            lat_punta, lon_punta = calcular_punto_destino(lat, lon, heading, distancia_m=25.0)
+            puntos_rumbo = [(lat, lon), (lat_punta, lon_punta)]
+            if heading_line is None:
+                heading_line = map_widget.set_path(puntos_rumbo, color=ACCENT_RED, width=2)
+            else:
+                heading_line.set_position_list(puntos_rumbo)
+        elif heading_line is not None:
+            heading_line.delete()
+            heading_line = None
 
         # 3. Línea VERDE: Hacia dónde va realmente (Vector de velocidad / Ground Track)
         # Se muestra si lleva velocidad > 0.25 m/s y tenemos un punto anterior válido
-        if prev_coords and speed > 0.25:
+        if prev_coords and speed is not None and speed > 0.25:
             dist_paso = calcular_distancia_metros(prev_coords[0], prev_coords[1], lat, lon)
             if dist_paso > 0.05:
                 track_deg = calcular_rumbo_entre_puntos(prev_coords[0], prev_coords[1], lat, lon)
@@ -212,34 +250,29 @@ def update_ui_telemetry(alt, heading, speed, lat, lon, battery, mode):
                 track_line.delete()
                 track_line = None
 
-        # Rotar icono con puntero frontal
-        rotated_hi_res = drone_base_img.rotate(-heading, resample=Image.Resampling.BICUBIC, expand=False)
-        final_pil = rotated_hi_res.resize(drone_base_img.target_size, Image.Resampling.LANCZOS)
-        drone_icon = ImageTk.PhotoImage(final_pil)
+        if heading is not None:
+            rotated_hi_res = drone_base_img.rotate(-heading, resample=Image.Resampling.BICUBIC, expand=False)
+            final_pil = rotated_hi_res.resize(drone_base_img.target_size, Image.Resampling.LANCZOS)
+            drone_icon = ImageTk.PhotoImage(final_pil)
 
-        if drone_marker is None:
-            drone_marker = map_widget.set_marker(lat, lon, text=None, icon=drone_icon)
-        else:
-            drone_marker.set_position(lat, lon)
-            drone_marker.change_icon(drone_icon)
+            if drone_marker is None:
+                drone_marker = map_widget.set_marker(lat, lon, text=None, icon=drone_icon)
+            else:
+                drone_marker.set_position(lat, lon)
+                drone_marker.change_icon(drone_icon)
 
-        drone_marker.current_icon = drone_icon
+            drone_marker.current_icon = drone_icon
+        elif drone_marker is not None:
+            drone_marker.delete()
+            drone_marker = None
 
 
 def showTelemetryInfo(telemetry_info):
-    alt = telemetry_info.get('alt', 0)
-    heading = telemetry_info.get('heading', 0)
-    speed = telemetry_info.get('groundSpeed', 0)
-    lat = telemetry_info.get('lat', None)
-    lon = telemetry_info.get('lon', telemetry_info.get('lng', None))
-    battery = telemetry_info.get('battery', telemetry_info.get('bat', None))
-    mode = telemetry_info.get('mode', telemetry_info.get('state', 'N/A'))
-
     try:
         if ventana and ventana.winfo_exists():
-            ventana.after(0, update_ui_telemetry, alt, heading, speed, lat, lon, battery, mode)
-    except Exception:
-        pass
+            ventana.after(0, update_ui_telemetry, dict(telemetry_info))
+    except (tk.TclError, RuntimeError):
+        logging.exception("No se pudo actualizar la telemetria en la interfaz")
 
 
 # --- ACCIONES DE VUELO ---
@@ -697,7 +730,7 @@ def startTelem():
 def stopTelem():
     global mostrar_datos_panel
     mostrar_datos_panel = False
-    for lbl in (altShowLbl, headingShowLbl, speedShowLbl, batShowLbl, distHomeLbl, modeShowLbl):
+    for lbl in telemetry_labels.values():
         lbl['text'] = '--'
     StopTelemBtn.config(bg=ACCENT_RED, fg='white')
     StartTelemBtn.config(bg=BG_CARD, fg=FG_TEXT)
@@ -737,7 +770,7 @@ def crear_ventana():
     global dron, ventana, map_widget, drone_base_img, home_icon_tk
     global connectBtn, armBtn, takeOffBtn, landBtn, RTLBtn, statusLbl
     global gradesSldr, speedSldr, StartTelemBtn, StopTelemBtn
-    global altShowLbl, headingShowLbl, speedShowLbl, batShowLbl, distHomeLbl, modeShowLbl
+    global telemetry_labels
     global fwdBtn, backBtn, leftBtn, rightBtn, upBtn, downBtn, stopCompBtn, stopVertBtn
     global btnFollow, btnLayer, btnPlanMode, btnRunMission, btnUndoWP
 
@@ -900,8 +933,11 @@ def crear_ventana():
     telemetryFrame = tk.LabelFrame(leftPanel, text="Datos en Vivo", bg=BG_PANEL, fg=FG_MUTED, padx=4, pady=4)
     telemetryFrame.grid(row=9, column=0, columnspan=2, pady=2, sticky="nsew")
     leftPanel.rowconfigure(9, weight=1)
-    for i in range(3):
-        telemetryFrame.columnconfigure(i, weight=1)
+    style = ttk.Style(ventana)
+    style.configure("Telemetry.TNotebook", background=BG_PANEL, borderwidth=0)
+    style.configure("Telemetry.TNotebook.Tab", padding=(8, 3))
+    telemetryTabs = ttk.Notebook(telemetryFrame, style="Telemetry.TNotebook")
+    telemetryTabs.pack(fill=tk.BOTH, expand=True)
 
     def crear_celda_telem(parent, r, c, titulo):
         card = tk.Frame(parent, bg=BG_CARD, padx=4, pady=3)
@@ -911,12 +947,25 @@ def crear_ventana():
         lbl.pack()
         return lbl
 
-    altShowLbl = crear_celda_telem(telemetryFrame, 0, 0, "Altitud")
-    headingShowLbl = crear_celda_telem(telemetryFrame, 0, 1, "Heading")
-    speedShowLbl = crear_celda_telem(telemetryFrame, 0, 2, "Velocidad")
-    batShowLbl = crear_celda_telem(telemetryFrame, 1, 0, "Batería")
-    distHomeLbl = crear_celda_telem(telemetryFrame, 1, 1, "Dist. Home")
-    modeShowLbl = crear_celda_telem(telemetryFrame, 1, 2, "Modo")
+    telemetry_labels = {}
+    sections = (
+        ("Vuelo", (
+            ('alt', "Altitud relativa"), ('heading', "Heading"), ('groundSpeed', "Velocidad"),
+            ('distance_home', "Dist. Home"), ('flightMode', "Modo de vuelo"), ('state', "Estado DronLink"),
+        )),
+        ("Batería y GPS", (
+            ('battery_remaining', "Batería"), ('voltage_battery', "Tensión"), ('current_battery', "Corriente"),
+            ('power', "Potencia aprox."), ('lat', "Latitud"), ('lon', "Longitud"),
+        )),
+    )
+    for title, fields in sections:
+        section = tk.Frame(telemetryTabs, bg=BG_PANEL)
+        telemetryTabs.add(section, text=title)
+        for i in range(3):
+            section.columnconfigure(i, weight=1)
+        for i, (key, title) in enumerate(fields):
+            row, column = divmod(i, 3)
+            telemetry_labels[key] = crear_celda_telem(section, row, column, title)
 
     # ================= PANEL DERECHO (MAPA + TOOLBAR) =================
     rightPanel = tk.Frame(ventana, bg=BG_MAIN, padx=8, pady=8)
