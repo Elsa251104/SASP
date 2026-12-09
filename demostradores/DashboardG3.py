@@ -3,6 +3,7 @@ import math
 import time
 import inspect
 import logging
+import threading
 import tkinter as tk
 from tkinter import messagebox, ttk
 from dronLink.Dron import Dron
@@ -57,6 +58,9 @@ modo_planificacion = False
 waypoints_coords = []
 waypoint_markers = []
 mission_path = None
+figura_mision = None
+figura_centro = None
+figura_en_ejecucion = False
 
 # Control de estado visual de botones y giro suave
 previousBtns = []
@@ -89,6 +93,35 @@ def calcular_punto_destino(lat, lon, heading_deg, distancia_m=25.0):
         math.cos(distancia_m / R) - math.sin(lat1) * math.sin(lat2)
     )
     return math.degrees(lat2), math.degrees(lon2)
+
+
+def calcular_figura(nombre, lat, lon, radio):
+    if not (math.isfinite(lat) and math.isfinite(lon) and math.isfinite(radio)
+            and -90 <= lat <= 90 and -180 <= lon <= 180 and 2 <= radio <= 50):
+        raise ValueError("La posición o el radio de la figura no son válidos.")
+
+    if nombre == "Rectángulo":
+        mitad_largo = radio / math.hypot(1, 0.6)
+        mitad_ancho = mitad_largo * 0.6
+        vertices = [(mitad_largo, mitad_ancho), (mitad_largo, -mitad_ancho),
+                    (-mitad_largo, -mitad_ancho), (-mitad_largo, mitad_ancho)]
+        puntos = [
+            calcular_punto_destino(lat, lon, math.degrees(math.atan2(este, norte)),
+                                   math.hypot(norte, este))
+            for norte, este in vertices
+        ]
+    elif nombre in ("Triángulo", "Círculo", "Estrella"):
+        total = {"Triángulo": 3, "Círculo": 16, "Estrella": 10}[nombre]
+        puntos = [
+            calcular_punto_destino(
+                lat, lon, i * 360 / total,
+                radio * 0.42 if nombre == "Estrella" and i % 2 else radio,
+            )
+            for i in range(total)
+        ]
+    else:
+        raise ValueError("Figura desconocida.")
+    return puntos + [puntos[0]]
 
 
 def calcular_rumbo_entre_puntos(lat1, lon1, lat2, lon2):
@@ -330,6 +363,20 @@ def showTelemetryInfo(telemetry_info):
 
 def dron_conectado():
     return dron is not None and getattr(dron, 'vehicle', None) is not None
+
+
+def posicion_reciente():
+    if not dron_conectado():
+        return None
+    snapshot = dron.position_snapshot
+    if snapshot is None:
+        return None
+    lat, lon, recibido = snapshot
+    edad = time.monotonic() - recibido
+    if not (0 <= edad <= 2 and -90 <= lat <= 90 and -180 <= lon <= 180
+            and (lat != 0 or lon != 0)):
+        return None
+    return lat, lon
 
 
 # --- ACCIONES DE VUELO ---
@@ -634,7 +681,7 @@ def toggle_modo_mision():
 
 def redibujar_waypoints():
     """Reconstruye los marcadores numerados, la línea amarilla y los botones tras añadir o borrar un WP."""
-    global waypoint_markers, mission_path
+    global waypoint_markers, mission_path, figura_mision, figura_centro
 
     for mk in waypoint_markers:
         mk.delete()
@@ -662,6 +709,8 @@ def redibujar_waypoints():
         btnRunMission.config(state=tk.NORMAL, text=f"Ejecutar Misión ({total} WPs)")
         btnUndoWP.config(state=tk.NORMAL)
     else:
+        figura_mision = None
+        figura_centro = None
         btnRunMission.config(state=tk.DISABLED, text="Ejecutar Misión")
         btnUndoWP.config(state=tk.DISABLED)
 
@@ -706,8 +755,10 @@ def borrar_waypoint_cercano(coords):
 
 
 def limpiar_mision():
-    global waypoints_coords
+    global waypoints_coords, figura_mision, figura_centro
     waypoints_coords = []
+    figura_mision = None
+    figura_centro = None
     redibujar_waypoints()
     statusLbl.config(text="Todos los waypoints eliminados", fg=FG_MUTED)
 
@@ -716,20 +767,106 @@ def fin_mision():
     statusLbl.config(text="Estado: Misión completada", fg=ACCENT_GREEN)
 
 
+def generar_figura():
+    global waypoints_coords, figura_mision, figura_centro
+    if figura_en_ejecucion:
+        messagebox.showwarning("Misión en curso", "Espera a que termine la misión actual.")
+        return
+    posicion = posicion_reciente()
+    if posicion is None:
+        messagebox.showwarning("Posición no disponible",
+                               "Conecta el dron y espera una posición reciente antes de generar la figura.")
+        return
+    try:
+        radio = float(radioFiguraVar.get().strip().replace(',', '.'))
+        puntos = calcular_figura(figuraVar.get(), *posicion, radio)
+    except ValueError as error:
+        messagebox.showerror("Figura no válida", str(error))
+        return
+    if waypoints_coords and not messagebox.askyesno(
+            "Reemplazar misión", "Ya hay waypoints. ¿Quieres reemplazarlos por esta figura?"):
+        return
+    waypoints_coords = puntos
+    figura_mision = figuraVar.get()
+    figura_centro = posicion
+    redibujar_waypoints()
+    statusLbl.config(text=f"{figura_mision}: revisa la ruta antes de ejecutar", fg=ACCENT_YELLOW)
+
+
+def ejecutar_figura_en_hilo(flight_plan):
+    try:
+        dron.executeFlightPlan(flight_plan, blocking=True)
+    except Exception as error:
+        logging.exception("Error durante la misión de figura")
+        ventana.after(0, terminar_figura, str(error))
+    else:
+        ventana.after(0, terminar_figura, None)
+
+
+def terminar_figura(error):
+    global figura_en_ejecucion
+    figura_en_ejecucion = False
+    if error is not None:
+        statusLbl.config(text="Error durante la misión de figura", fg=ACCENT_RED)
+        messagebox.showerror("Error durante la misión", error)
+    else:
+        fin_mision()
+
+
 def ejecutar_mision():
     """Detecta automáticamente el método de plan de vuelo/misión de dronLink y lo ejecuta."""
+    global figura_en_ejecucion
+    if figura_en_ejecucion:
+        messagebox.showwarning("Misión en curso", "Ya se está ejecutando una figura.")
+        return
     if not waypoints_coords:
         return
     if not dron_conectado():
         messagebox.showinfo("Aviso", "Conecta el dron antes de ejecutar una misión.")
         return
 
-    alt_mision = round(current_alt, 1) if current_alt >= 2 else 5.0
+    alt_mision = 5 if figura_mision else (round(current_alt, 1) if current_alt >= 2 else 5.0)
     lista_wps = [{'lat': lat, 'lon': lon, 'alt': alt_mision} for lat, lon in waypoints_coords]
     flight_plan_dict = {
         'takeOffAlt': alt_mision,
         'waypoints': lista_wps
     }
+
+    if figura_mision:
+        posicion = posicion_reciente()
+        if posicion is None:
+            messagebox.showwarning("Posición no disponible", "Es necesaria una posición reciente para ejecutar.")
+            return
+        if figura_centro is None or calcular_distancia_metros(*figura_centro, *posicion) > 2:
+            messagebox.showwarning("Posición cambiada", "El dron se ha desplazado. Previsualiza de nuevo la figura.")
+            return
+        if dron.state != 'connected':
+            messagebox.showwarning("Dron no disponible",
+                                   "La misión de figura requiere el dron conectado y en tierra, sin armar.")
+            return
+        if not messagebox.askyesno(
+                "Confirmar vuelo",
+                f"Se armará y despegará el dron hasta {alt_mision} m, "
+                f"volará {len(lista_wps)} puntos y regresará a casa (RTL).\n\n"
+                "El trayecto hacia el primer punto y el retorno no están dibujados. "
+                "Comprueba la posición, el espacio libre, los obstáculos y los límites de vuelo. "
+                "No se verifican automáticamente.\n\n¿Deseas continuar?"):
+            return
+        posicion = posicion_reciente()
+        if (posicion is None or dron.state != 'connected'
+                or calcular_distancia_metros(*figura_centro, *posicion) > 2):
+            messagebox.showwarning("Estado cambiado", "Comprueba la conexión y la posición antes de ejecutar.")
+            return
+        try:
+            figura_en_ejecucion = True
+            threading.Thread(target=ejecutar_figura_en_hilo, args=(flight_plan_dict,), daemon=True).start()
+        except Exception as error:
+            figura_en_ejecucion = False
+            logging.exception("No se pudo iniciar la misión de figura")
+            messagebox.showerror("Error al iniciar misión", str(error))
+            return
+        statusLbl.config(text=f"Ejecutando figura ({len(lista_wps)} WPs)...", fg=ACCENT_GREEN)
+        return
 
     if modo_planificacion:
         toggle_modo_mision()
@@ -1123,7 +1260,7 @@ def crear_ventana():
     global gradesSldr, speedSldr, StartTelemBtn, StopTelemBtn
     global telemetry_labels
     global fwdBtn, backBtn, leftBtn, rightBtn, upBtn, downBtn, stopCompBtn, stopVertBtn
-    global btnFollow, btnLayer, btnPlanMode, btnRunMission, btnUndoWP
+    global btnFollow, btnLayer, btnPlanMode, btnRunMission, btnUndoWP, figuraVar, radioFiguraVar
 
     dron = Dron()
 
@@ -1381,6 +1518,18 @@ def crear_ventana():
     btnPlanMode = tk.Button(mapToolbar, text="Planificar Misión", bg=BG_CARD, fg=FG_TEXT,
                             font=("Segoe UI", 8, "bold"), relief="flat", command=toggle_modo_mision)
     btnPlanMode.pack(side=tk.RIGHT, padx=2, ipady=3, ipadx=6)
+
+    figuraToolbar = tk.Frame(rightPanel, bg=BG_PANEL, padx=6, pady=4)
+    figuraToolbar.grid(row=3, column=0, sticky="ew", pady=(5, 0))
+    tk.Label(figuraToolbar, text="Figura:", bg=BG_PANEL, fg=FG_TEXT).pack(side=tk.LEFT, padx=(0, 4))
+    figuraVar = tk.StringVar(value="Rectángulo")
+    ttk.Combobox(figuraToolbar, textvariable=figuraVar, state="readonly", width=12,
+                 values=("Rectángulo", "Triángulo", "Círculo", "Estrella")).pack(side=tk.LEFT)
+    tk.Label(figuraToolbar, text="Radio (2–50 m):", bg=BG_PANEL, fg=FG_TEXT).pack(side=tk.LEFT, padx=(12, 4))
+    radioFiguraVar = tk.StringVar(value="10")
+    tk.Entry(figuraToolbar, textvariable=radioFiguraVar, width=6).pack(side=tk.LEFT)
+    tk.Button(figuraToolbar, text="Previsualizar figura", bg=ACCENT_BLUE, fg="white",
+              relief="flat", command=generar_figura).pack(side=tk.LEFT, padx=10)
 
     map_widget = tkintermapview.TkinterMapView(rightPanel, corner_radius=6)
     map_widget.grid(row=1, column=0, sticky="nsew")

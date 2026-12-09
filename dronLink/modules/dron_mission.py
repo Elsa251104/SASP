@@ -149,9 +149,11 @@ def _executeFlightPlan (self, flightPlan, inWaypoint= None, callback=None, param
 
     takeOffAlt = flightPlan['takeOffAlt']
 
-    self.arm()
+    if not self.arm() or self.state != 'armed':
+        raise RuntimeError("No se pudo armar el dron; el plan de vuelo no continuará.")
 
-    self.takeOff(takeOffAlt)
+    if not self.takeOff(takeOffAlt):
+        raise RuntimeError("No se pudo iniciar el despegue; el plan de vuelo no continuará.")
 
     waypoints = flightPlan['waypoints']
     for index,wp in enumerate(waypoints):

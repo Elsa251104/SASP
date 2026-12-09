@@ -40,6 +40,7 @@ def _record_telemetry_info(self, msg):
         vx = float(msg['vx'])
         vy = float(msg['vy'])
         self.groundSpeed = math.sqrt(vx * vx + vy * vy) / 100
+        self.position_snapshot = (self.lat, self.lon, time.monotonic())
 
 
 
@@ -55,6 +56,7 @@ def _record_battery_info(self, msg):
         self.battery_remaining = msg.battery_remaining
 
 def _connect(self, connection_string, baud, callback=None, params=None):
+    self.position_snapshot = None
     self.vehicle = mavutil.mavlink_connection(connection_string, baud)
     self.vehicle.mav.heartbeat_send(
         mavutil.mavlink.MAV_TYPE_GCS,
