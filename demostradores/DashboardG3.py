@@ -2,8 +2,9 @@ import os
 import math
 import time
 import inspect
+import logging
 import tkinter as tk
-from tkinter import messagebox
+from tkinter import messagebox, ttk
 from dronLink.Dron import Dron
 import tkintermapview
 from PIL import Image, ImageDraw, ImageTk, ImageFont
@@ -29,6 +30,8 @@ map_widget = None
 vista_lateral = None
 drone_base_img = None
 home_icon_tk = None
+celdas_bateria = None
+voltaje_filtrado = None
 
 # Estado del mapa y dron
 drone_marker = None
@@ -59,6 +62,7 @@ mission_path = None
 previousBtns = []
 ultimo_giro_ts = 0.0
 actualizando_slider_yaw = False
+telemetry_labels = {}
 
 
 def calcular_distancia_metros(lat1, lon1, lat2, lon2):
@@ -86,6 +90,7 @@ def calcular_punto_destino(lat, lon, heading_deg, distancia_m=25.0):
     )
     return math.degrees(lat2), math.degrees(lon2)
 
+
 def calcular_rumbo_entre_puntos(lat1, lon1, lat2, lon2):
     """Calcula el ángulo (0-360°) real de desplazamiento entre dos coordenadas GPS."""
     phi1 = math.radians(lat1)
@@ -96,6 +101,7 @@ def calcular_rumbo_entre_puntos(lat1, lon1, lat2, lon2):
     x = math.cos(phi1) * math.sin(phi2) - math.sin(phi1) * math.cos(phi2) * math.cos(dlambda)
     bearing = math.degrees(math.atan2(y, x))
     return (bearing + 360) % 360
+
 
 def cargar_icono_dron(size=60):
     base_dir = os.path.dirname(os.path.abspath(__file__))
@@ -145,28 +151,108 @@ def crear_icono_home_pequeno(size=26):
     return ImageTk.PhotoImage(img)
 
 
-def update_ui_telemetry(alt, heading, speed, lat, lon, battery, mode):
+def numero_telemetria(value, minimo=-math.inf, maximo=math.inf):
+    if value is None:
+        return None
+    if (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and minimo <= value <= maximo):
+        return value
+    logging.warning("Valor de telemetria no valido: %r (rango %s a %s)", value, minimo, maximo)
+    return None
+
+
+def update_ui_telemetry(telemetry_info):
     global drone_marker, drone_path, heading_line, track_line, path_points, first_gps_fix
     global current_drone_coords, current_alt, current_heading, home_coords
+    global celdas_bateria, voltaje_filtrado
 
-    vista_lateral.registrar(lat, lon, alt)
-    if not isinstance(alt, (int, float)) or not math.isfinite(alt):
-        alt = 0
-    current_alt = alt if alt > 0.5 else 5.0
-    current_heading = heading
+    alt = numero_telemetria(telemetry_info.get('alt'))
+    heading = numero_telemetria(telemetry_info.get('heading'), 0, 359.99)
+    speed = numero_telemetria(telemetry_info.get('groundSpeed'), 0)
+    lat = numero_telemetria(telemetry_info.get('lat'), -90, 90)
+    lon = numero_telemetria(telemetry_info.get('lon', telemetry_info.get('lng')), -180, 180)
+
+    # Lectura robusta de batería, tensión y corriente (con fallback directo a SYS_STATUS)
+    raw_bat = telemetry_info.get('battery_remaining', telemetry_info.get('battery', telemetry_info.get('bat')))
+    raw_volt = telemetry_info.get('voltage_battery', telemetry_info.get('voltage'))
+    raw_curr = telemetry_info.get('current_battery', telemetry_info.get('current'))
+
+    if dron and getattr(dron, 'vehicle', None):
+        sys_status = dron.vehicle.messages.get('SYS_STATUS')
+        if sys_status:
+            if (raw_bat is None or raw_bat <= 0) and getattr(sys_status, 'battery_remaining', -1) > 0:
+                raw_bat = sys_status.battery_remaining
+            if (raw_volt is None or raw_volt <= 0) and getattr(sys_status, 'voltage_battery', 65535) != 65535:
+                raw_volt = sys_status.voltage_battery / 1000.0
+            if (raw_curr is None or raw_curr < 0) and getattr(sys_status, 'current_battery', -1) >= 0:
+                raw_curr = sys_status.current_battery / 100.0
+
+    if isinstance(raw_volt, (int, float)) and raw_volt > 100:
+        raw_volt = raw_volt / 1000.0
+
+    battery = numero_telemetria(raw_bat, 0, 100)
+    voltage = numero_telemetria(raw_volt, 0, 65.534)
+    current = numero_telemetria(raw_curr, 0, 327.67)
+
+    # Estimación estabilizada desde voltaje si MAVLink no reporta battery_remaining (> 0)
+    if (battery is None or battery == 0) and voltage is not None and voltage > 6.0:
+        if celdas_bateria is None:
+            celdas_bateria = max(1, round(voltage / 3.95))
+
+        if voltaje_filtrado is None:
+            voltaje_filtrado = voltage
+        else:
+            voltaje_filtrado = 0.92 * voltaje_filtrado + 0.08 * voltage
+
+        v_celda = voltaje_filtrado / celdas_bateria
+        curva_lipo = [
+            (3.50, 0), (3.65, 10), (3.72, 20), (3.77, 35),
+            (3.82, 50), (3.88, 65), (3.95, 80), (4.08, 92), (4.20, 100)
+        ]
+        if v_celda <= curva_lipo[0][0]:
+            battery = 0
+        elif v_celda >= curva_lipo[-1][0]:
+            battery = 100
+        else:
+            for i in range(len(curva_lipo) - 1):
+                v0, p0 = curva_lipo[i]
+                v1, p1 = curva_lipo[i + 1]
+                if v0 <= v_celda <= v1:
+                    battery = round(p0 + (v_celda - v0) / (v1 - v0) * (p1 - p0))
+                    break
+
+    mode = telemetry_info.get('flightMode', telemetry_info.get('mode'))
+    state = telemetry_info.get('state')
+
+    if lat is not None and lon is not None and alt is not None and vista_lateral is not None:
+        vista_lateral.registrar(lat, lon, alt)
+
+    if alt is not None:
+        current_alt = alt if alt > 0.5 else 5.0
+    if heading is not None:
+        current_heading = heading
 
     if mostrar_datos_panel:
-        altShowLbl['text'] = f"{round(alt, 1)} m"
-        headingShowLbl['text'] = f"{int(heading)}°"
-        speedShowLbl['text'] = f"{round(speed, 1)} m/s"
-        batShowLbl['text'] = f"{battery}%" if battery is not None else "--"
-        modeShowLbl['text'] = str(mode)
-
-        if home_coords and lat and lon:
+        values = {
+            'alt': f"{alt:.1f} m" if alt is not None else "--",
+            'heading': f"{int(heading)}°" if heading is not None else "--",
+            'groundSpeed': f"{speed:.1f} m/s" if speed is not None else "--",
+            'battery_remaining': f"{battery:g}%" if battery is not None else "--",
+            'voltage_battery': f"{voltage:.2f} V" if voltage is not None else "--",
+            'current_battery': f"{current:.2f} A" if current is not None else "--",
+            'power': f"{voltage * current:.1f} W" if voltage is not None and current is not None else "--",
+            'lat': f"{lat:.6f}°" if lat is not None else "--",
+            'lon': f"{lon:.6f}°" if lon is not None else "--",
+            'flightMode': str(mode) if mode else "--",
+            'state': str(state) if state else "--",
+            'distance_home': "--",
+        }
+        if home_coords is not None and lat is not None and lon is not None:
             dist = calcular_distancia_metros(home_coords[0], home_coords[1], lat, lon)
-            distHomeLbl['text'] = f"{int(dist)} m"
-        else:
-            distHomeLbl['text'] = "--"
+            values['distance_home'] = f"{int(dist)} m"
+        for key, text in values.items():
+            if key in telemetry_labels:
+                telemetry_labels[key]['text'] = text
 
     if lat is not None and lon is not None and (lat != 0 or lon != 0):
         prev_coords = current_drone_coords
@@ -188,20 +274,22 @@ def update_ui_telemetry(alt, heading, speed, lat, lon, battery, mode):
                 drone_path.set_position_list(path_points)
 
         # 2. Línea ROJA: Hacia dónde mira el morro (Heading)
-        lat_punta, lon_punta = calcular_punto_destino(lat, lon, heading, distancia_m=25.0)
-        puntos_rumbo = [(lat, lon), (lat_punta, lon_punta)]
-        if heading_line is None:
-            heading_line = map_widget.set_path(puntos_rumbo, color=ACCENT_RED, width=2)
-        else:
-            heading_line.set_position_list(puntos_rumbo)
+        if heading is not None:
+            lat_punta, lon_punta = calcular_punto_destino(lat, lon, heading, distancia_m=25.0)
+            puntos_rumbo = [(lat, lon), (lat_punta, lon_punta)]
+            if heading_line is None:
+                heading_line = map_widget.set_path(puntos_rumbo, color=ACCENT_RED, width=2)
+            else:
+                heading_line.set_position_list(puntos_rumbo)
+        elif heading_line is not None:
+            heading_line.delete()
+            heading_line = None
 
         # 3. Línea VERDE: Hacia dónde va realmente (Vector de velocidad / Ground Track)
-        # Se muestra si lleva velocidad > 0.25 m/s y tenemos un punto anterior válido
-        if prev_coords and speed > 0.25:
+        if prev_coords and speed is not None and speed > 0.25:
             dist_paso = calcular_distancia_metros(prev_coords[0], prev_coords[1], lat, lon)
             if dist_paso > 0.05:
                 track_deg = calcular_rumbo_entre_puntos(prev_coords[0], prev_coords[1], lat, lon)
-                # Escalamos la longitud de la línea según la velocidad (entre 15m y 40m)
                 largo_vector = min(40.0, max(15.0, speed * 6.0))
                 lat_dest, lon_dest = calcular_punto_destino(lat, lon, track_deg, distancia_m=largo_vector)
                 puntos_track = [(lat, lon), (lat_dest, lon_dest)]
@@ -211,39 +299,37 @@ def update_ui_telemetry(alt, heading, speed, lat, lon, battery, mode):
                 else:
                     track_line.set_position_list(puntos_track)
         else:
-            # Si el dron está quieto en hover, ocultamos la línea verde de movimiento
             if track_line is not None:
                 track_line.delete()
                 track_line = None
 
         # Rotar icono con puntero frontal
-        rotated_hi_res = drone_base_img.rotate(-heading, resample=Image.Resampling.BICUBIC, expand=False)
-        final_pil = rotated_hi_res.resize(drone_base_img.target_size, Image.Resampling.LANCZOS)
-        drone_icon = ImageTk.PhotoImage(final_pil)
+        if heading is not None:
+            rotated_hi_res = drone_base_img.rotate(-heading, resample=Image.Resampling.BICUBIC, expand=False)
+            final_pil = rotated_hi_res.resize(drone_base_img.target_size, Image.Resampling.LANCZOS)
+            drone_icon = ImageTk.PhotoImage(final_pil)
 
-        if drone_marker is None:
-            drone_marker = map_widget.set_marker(lat, lon, text=None, icon=drone_icon)
-        else:
-            drone_marker.set_position(lat, lon)
-            drone_marker.change_icon(drone_icon)
+            if drone_marker is None:
+                drone_marker = map_widget.set_marker(lat, lon, text=None, icon=drone_icon)
+            else:
+                drone_marker.set_position(lat, lon)
+                drone_marker.change_icon(drone_icon)
 
-        drone_marker.current_icon = drone_icon
-
+            drone_marker.current_icon = drone_icon
+        elif drone_marker is not None:
+            drone_marker.delete()
+            drone_marker = None
 
 def showTelemetryInfo(telemetry_info):
-    alt = telemetry_info.get('alt')
-    heading = telemetry_info.get('heading', 0)
-    speed = telemetry_info.get('groundSpeed', 0)
-    lat = telemetry_info.get('lat', None)
-    lon = telemetry_info.get('lon', telemetry_info.get('lng', None))
-    battery = telemetry_info.get('battery', telemetry_info.get('bat', None))
-    mode = telemetry_info.get('mode', telemetry_info.get('state', 'N/A'))
-
     try:
         if ventana and ventana.winfo_exists():
-            ventana.after(0, update_ui_telemetry, alt, heading, speed, lat, lon, battery, mode)
-    except Exception:
-        pass
+            ventana.after(0, update_ui_telemetry, dict(telemetry_info))
+    except (tk.TclError, RuntimeError):
+        logging.exception("No se pudo actualizar la telemetria en la interfaz")
+
+
+def dron_conectado():
+    return dron is not None and getattr(dron, 'vehicle', None) is not None
 
 
 # --- ACCIONES DE VUELO ---
@@ -264,6 +350,8 @@ def connect():
 
 def arm():
     global dron, home_marker, home_coords, current_drone_coords, home_icon_tk
+    if not dron_conectado():
+        return
     dron.arm()
     armBtn.config(text='Armado', bg=ACCENT_GREEN, fg='black', state=tk.DISABLED)
     takeOffBtn.config(text='Despegar (5m)', bg=ACCENT_ORANGE, fg='black', state=tk.NORMAL)
@@ -292,6 +380,8 @@ def inTheAir():
 
 def takeoff():
     global dron
+    if not dron_conectado():
+        return
     dron.takeOff(5, blocking=False, callback=inTheAir)
     takeOffBtn.config(text='Despegando...', bg=ACCENT_YELLOW, fg='black', state=tk.DISABLED)
     landBtn.config(text='Aterrizar', bg=ACCENT_ORANGE, fg='black', state=tk.DISABLED)
@@ -315,6 +405,8 @@ def onEarth(op):
 
 def land():
     global dron
+    if not dron_conectado():
+        return
     dron.land(blocking=False, callback=onEarth, params='land')
     landBtn.config(text='Aterrizando...', bg=ACCENT_YELLOW, fg='black', state=tk.DISABLED)
     RTLBtn.config(state=tk.DISABLED)
@@ -323,6 +415,8 @@ def land():
 
 def RTL():
     global dron
+    if not dron_conectado():
+        return
     dron.RTL(blocking=False, callback=onEarth, params='RTL')
     RTLBtn.config(text='Retornando...', bg=ACCENT_YELLOW, fg='black', state=tk.DISABLED)
     landBtn.config(state=tk.DISABLED)
@@ -342,6 +436,8 @@ def marcar_botones_activos(btns):
 
 
 def go(direction, btn=None):
+    if not dron_conectado():
+        return
     if direction == "Stop":
         marcar_botones_activos([stopCompBtn, stopVertBtn])
     else:
@@ -353,6 +449,8 @@ def go(direction, btn=None):
 
 
 def go_relativo(movimiento, btn=None):
+    if not dron_conectado():
+        return
     marcar_botones_activos([btn] if btn else [])
     angulos_relativos = {
         "Forward": 0,
@@ -376,6 +474,8 @@ def go_relativo(movimiento, btn=None):
 def rotar_yaw(delta_grados=5):
     """Gira el dron suave e instantáneamente a izquierda (-5°) o derecha (+5°) sin abrir hilos de espera."""
     global ultimo_giro_ts, actualizando_slider_yaw, target_heading
+    if not dron_conectado():
+        return
     ahora = time.time()
     if ahora - ultimo_giro_ts < 0.12:
         return
@@ -383,27 +483,25 @@ def rotar_yaw(delta_grados=5):
 
     base = target_heading if target_heading is not None else current_heading
     target_heading = int(round((base + delta_grados) % 360))
-    sentido = -1 if delta_grados < 0 else 1  # -1 = izquierda (ccw), 1 = derecha (cw)
+    sentido = -1 if delta_grados < 0 else 1
 
     actualizando_slider_yaw = True
     gradesSldr.set(target_heading)
     actualizando_slider_yaw = False
 
-    if dron and hasattr(dron, 'vehicle') and dron.vehicle is not None:
-        if hasattr(dron, '_stopGo'):
-            dron._stopGo()
-        # Enviamos giro relativo (param4 = 1) con sentido explícito (-1 izq, 1 der)
-        dron.vehicle.mav.command_long_send(
-            dron.vehicle.target_system,
-            dron.vehicle.target_component,
-            mavutil.mavlink.MAV_CMD_CONDITION_YAW,
-            0,
-            abs(int(delta_grados)),  # param 1: grados relativos a girar (ej. 5)
-            25,                      # param 2: velocidad de giro (deg/s)
-            sentido,                 # param 3: -1 = izquierda (ccw), 1 = derecha (cw)
-            1,                       # param 4: 1 = relativo al rumbo actual
-            0, 0, 0, 0
-        )
+    if hasattr(dron, '_stopGo'):
+        dron._stopGo()
+    dron.vehicle.mav.command_long_send(
+        dron.vehicle.target_system,
+        dron.vehicle.target_component,
+        mavutil.mavlink.MAV_CMD_CONDITION_YAW,
+        0,
+        abs(int(delta_grados)),
+        25,
+        sentido,
+        1,
+        0, 0, 0, 0
+    )
 
     lado = "Izq" if delta_grados < 0 else "Der"
     statusLbl.config(text=f"Yaw {lado} ({delta_grados}°) -> ~{target_heading}°", fg=ACCENT_PURPLE)
@@ -419,57 +517,63 @@ def establecer_home_en_mapa(coords):
         home_marker.delete()
     home_marker = map_widget.set_marker(lat, lon, text=None, icon=home_icon_tk)
 
-    # Intentar actualizar también el Home real en el autopiloto si está conectado
-    if dron:
+    if dron_conectado():
         if hasattr(dron, 'setHome'):
             try:
                 dron.setHome(lat, lon)
             except Exception:
                 pass
-        elif hasattr(dron, 'vehicle') and dron.vehicle is not None:
+        else:
             try:
                 dron.vehicle.mav.command_long_send(
                     dron.vehicle.target_system,
                     dron.vehicle.target_component,
                     mavutil.mavlink.MAV_CMD_DO_SET_HOME,
                     0,
-                    0,          # param 1: 0 = usar coordenadas especificadas
+                    0,
                     0, 0, 0,
-                    lat,        # param 5: latitud
-                    lon,        # param 6: longitud
-                    0           # param 7: altitud
+                    lat,
+                    lon,
+                    0
                 )
             except Exception:
                 pass
 
     statusLbl.config(text=f"Nuevo Home fijado en ({lat:.5f}, {lon:.5f})", fg=ACCENT_GREEN)
 
+
 def fixHeading():
+    if not dron_conectado():
+        return
     dron.fixHeading()
     statusLbl.config(text="Heading fijado", fg=FG_TEXT)
 
 
 def unfixHeading():
+    if not dron_conectado():
+        return
     dron.unfixHeading()
     statusLbl.config(text="Heading libre según rumbo", fg=FG_TEXT)
 
 
 def changeHeading(heading):
     global target_heading
-    if actualizando_slider_yaw:
+    if actualizando_slider_yaw or not dron_conectado():
         return
     target_heading = int(heading)
-    if dron:
-        dron.changeHeading(target_heading, blocking=False)
+    dron.changeHeading(target_heading, blocking=False)
 
 
 def changeNavSpeed(speed):
-    if dron:
+    if dron_conectado():
         dron.changeNavSpeed(float(speed))
 
 
 # --- HERRAMIENTAS DE MAPA, GOTO Y MISIONES ---
 def volar_a_coordenada(coords):
+    if not dron_conectado():
+        messagebox.showinfo("Aviso", "Conecta el dron primero para enviar un GoTo.")
+        return
     lat, lon = coords
     alt_objetivo = round(current_alt, 1) if current_alt >= 2 else 5.0
 
@@ -509,7 +613,8 @@ def toggle_capa_mapa():
 def limpiar_trayectoria():
     global path_points, drone_path
     path_points = []
-    vista_lateral.limpiar()
+    if vista_lateral:
+        vista_lateral.limpiar()
     if drone_path:
         drone_path.delete()
         drone_path = None
@@ -571,7 +676,6 @@ def on_map_left_click(coords):
 
 
 def borrar_ultimo_waypoint():
-    """Borra únicamente el último waypoint añadido."""
     if not waypoints_coords:
         return
     waypoints_coords.pop()
@@ -580,14 +684,13 @@ def borrar_ultimo_waypoint():
 
 
 def borrar_waypoint_indice(indice):
-    """Borra un waypoint específico al hacer clic derecho sobre su marcador."""
     if 0 <= indice < len(waypoints_coords):
         waypoints_coords.pop(indice)
         redibujar_waypoints()
         statusLbl.config(text=f"Waypoint {indice + 1} eliminado", fg=FG_MUTED)
 
+
 def borrar_waypoint_cercano(coords):
-    """Busca el waypoint más cercano al clic derecho en el mapa y lo elimina."""
     if not waypoints_coords:
         return
     lat_click, lon_click = coords
@@ -596,10 +699,11 @@ def borrar_waypoint_cercano(coords):
         for wp_lat, wp_lon in waypoints_coords
     ]
     idx_mas_cercano = distancias.index(min(distancias))
-    if distancias[idx_mas_cercano] < 40:  # Margen de 40 metros alrededor del pin
+    if distancias[idx_mas_cercano] < 40:
         borrar_waypoint_indice(idx_mas_cercano)
     else:
         statusLbl.config(text="Haz clic derecho más cerca de un WP para borrarlo", fg=FG_MUTED)
+
 
 def limpiar_mision():
     global waypoints_coords
@@ -616,6 +720,9 @@ def ejecutar_mision():
     """Detecta automáticamente el método de plan de vuelo/misión de dronLink y lo ejecuta."""
     if not waypoints_coords:
         return
+    if not dron_conectado():
+        messagebox.showinfo("Aviso", "Conecta el dron antes de ejecutar una misión.")
+        return
 
     alt_mision = round(current_alt, 1) if current_alt >= 2 else 5.0
     lista_wps = [{'lat': lat, 'lon': lon, 'alt': alt_mision} for lat, lon in waypoints_coords]
@@ -624,22 +731,16 @@ def ejecutar_mision():
         'waypoints': lista_wps
     }
 
-    # Desactivamos el modo planificación al lanzar la misión
     if modo_planificacion:
         toggle_modo_mision()
 
-    # Buscamos qué método implementa tu clase Dron para planes de vuelo / misiones
     metodos_dron = [m for m in dir(dron) if not m.startswith('_')]
-    print("Métodos disponibles en Dron:", metodos_dron)
 
     try:
-        # 1. Caso típico en DronLink: executeFlightPlan(flightPlan, blocking=False, callback=...)
         if hasattr(dron, 'executeFlightPlan'):
             sig = inspect.signature(dron.executeFlightPlan)
             params = sig.parameters
-            print("Firma de executeFlightPlan:", sig)
 
-            # Comprobamos si el primer parámetro espera un dict o una lista
             if hasattr(dron, 'uploadFlightPlan'):
                 try:
                     dron.uploadFlightPlan(flight_plan_dict)
@@ -655,13 +756,11 @@ def ejecutar_mision():
             try:
                 dron.executeFlightPlan(flight_plan_dict, **kwargs)
             except Exception:
-                # Si falla con dict, probamos pasando directamente la lista de waypoints
                 dron.executeFlightPlan(lista_wps, **kwargs)
 
             statusLbl.config(text=f"Ejecutando plan de vuelo ({len(lista_wps)} WPs)...", fg=ACCENT_GREEN)
             return
 
-        # 2. Caso alternativo en DronLink: send_mission / execute_mission
         if hasattr(dron, 'send_mission'):
             dron.send_mission(lista_wps)
             if hasattr(dron, 'execute_mission'):
@@ -669,7 +768,6 @@ def ejecutar_mision():
             statusLbl.config(text=f"Ejecutando misión ({len(lista_wps)} WPs)...", fg=ACCENT_GREEN)
             return
 
-        # 3. Caso alternativo: flyMission / startMission
         for nombre_alt in ('flyMission', 'startMission', 'runMission', 'executeMission'):
             if hasattr(dron, nombre_alt):
                 fn = getattr(dron, nombre_alt)
@@ -702,7 +800,7 @@ def startTelem():
 def stopTelem():
     global mostrar_datos_panel
     mostrar_datos_panel = False
-    for lbl in (altShowLbl, headingShowLbl, speedShowLbl, batShowLbl, distHomeLbl, modeShowLbl):
+    for lbl in telemetry_labels.values():
         lbl['text'] = '--'
     StopTelemBtn.config(bg=ACCENT_RED, fg='white')
     StartTelemBtn.config(bg=BG_CARD, fg=FG_TEXT)
@@ -737,6 +835,7 @@ def on_key_press(event):
         RTL()
 
 
+# --- JOYSTICK VIRTUAL ---
 def crear_joystick_virtual(parent):
     panel = tk.LabelFrame(parent, text="Joystick virtual", bg=BG_PANEL, fg=FG_MUTED)
     panel.columnconfigure(0, weight=1)
@@ -767,7 +866,6 @@ def crear_joystick_virtual(parent):
                 enlace.time_since("GLOBAL_POSITION_INT") < 3 and enlace.time_since("HEARTBEAT") < 3)
 
     def enviar_velocidad(frente, lateral):
-        # Velocidad en los ejes del dron; velocidad vertical y giro solicitados a cero.
         enlace.mav.set_position_target_local_ned_send(
             0, enlace.target_system, enlace.target_component,
             mavutil.mavlink.MAV_FRAME_BODY_OFFSET_NED, 0x05C7,
@@ -847,8 +945,8 @@ def crear_joystick_virtual(parent):
             if not vuelo_manual_disponible():
                 centrar()
                 return
-            # Ceder la navegación de los botones antes de iniciar este gesto.
-            dron._stopGo()
+            if hasattr(dron, '_stopGo'):
+                dron._stopGo()
             dron.direction = "Stop"
             emitir()
 
@@ -879,24 +977,29 @@ def crear_joystick_virtual(parent):
     return panel
 
 
+# --- VISTA LATERAL DE ALTITUD ---
 class VistaLateral(tk.Frame):
     """Perfil de la trayectoria GPS en un plano vertical local."""
     def __init__(self, parent):
         super().__init__(parent, bg=BG_PANEL, padx=8, pady=4)
         cabecera = tk.Frame(self, bg=BG_PANEL)
         cabecera.pack(fill="x")
-        tk.Label(cabecera, text="Vista lateral", bg=BG_PANEL, fg=FG_TEXT,
-                 font=("Segoe UI", 10, "bold")).pack(side="left")
-        self.altitud = tk.Label(cabecera, bg=BG_PANEL, fg=FG_MUTED)
-        self.altitud.pack(side="left", padx=12)
+
+        # Empaquetar primero los botones de la derecha para que nunca queden expulsados
         self.alternar = tk.Button(cabecera, text="Ocultar", command=self.alternar_vista,
-                                  bg=BG_CARD, fg=FG_TEXT, relief="flat")
+                                  bg=BG_CARD, fg=FG_TEXT, relief="flat", width=8)
         self.alternar.pack(side="right", padx=(6, 0))
         self.eje = tk.IntVar(self, value=0)
         for indice, nombre in ((1, "Sur–Norte"), (0, "Oeste–Este")):
             tk.Radiobutton(cabecera, text=nombre, variable=self.eje, value=indice,
                            command=self.redibujar, indicatoron=False, bg=BG_CARD, fg=FG_TEXT,
                            selectcolor=ACCENT_BLUE, relief="flat").pack(side="right", padx=1)
+
+        tk.Label(cabecera, text="Vista lateral", bg=BG_PANEL, fg=FG_TEXT,
+                 font=("Segoe UI", 10, "bold")).pack(side="left")
+        self.altitud = tk.Label(cabecera, bg=BG_PANEL, fg=FG_MUTED)
+        self.altitud.pack(side="left", padx=12)
+
         self.grafico = tk.Canvas(self, height=142, width=1, bg=BG_MAIN, highlightthickness=0)
         self.grafico.pack(fill="x", pady=(4, 0))
         self.grafico.bind("<Configure>", self.redibujar)
@@ -911,13 +1014,13 @@ class VistaLateral(tk.Frame):
         self.redibujar()
 
     def alternar_vista(self):
-        if self.grafico.winfo_manager():
+        if self.grafico.winfo_ismapped():
             self.grafico.pack_forget()
             self.alternar.config(text="Mostrar")
         else:
             self.grafico.pack(fill="x", pady=(4, 0))
             self.alternar.config(text="Ocultar")
-            self.redibujar()
+            self.after_idle(self.redibujar)
 
     def registrar(self, lat, lon, alt):
         if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in (lat, lon, alt)):
@@ -1002,12 +1105,23 @@ class VistaLateral(tk.Frame):
         self.marcar(*trazo[-2:])
 
 
+def cerrar_aplicacion():
+    global ventana, dron
+    if dron:
+        try:
+            dron.stop_sending_telemetry_info()
+        except Exception:
+            pass
+    if ventana:
+        ventana.destroy()
+
+
 # --- INTERFAZ PRINCIPAL ---
 def crear_ventana():
     global dron, ventana, map_widget, drone_base_img, home_icon_tk, vista_lateral
     global connectBtn, armBtn, takeOffBtn, landBtn, RTLBtn, statusLbl
     global gradesSldr, speedSldr, StartTelemBtn, StopTelemBtn
-    global altShowLbl, headingShowLbl, speedShowLbl, batShowLbl, distHomeLbl, modeShowLbl
+    global telemetry_labels
     global fwdBtn, backBtn, leftBtn, rightBtn, upBtn, downBtn, stopCompBtn, stopVertBtn
     global btnFollow, btnLayer, btnPlanMode, btnRunMission, btnUndoWP
 
@@ -1017,6 +1131,7 @@ def crear_ventana():
     ventana.title("Estación de Control en Tierra (GCS) - DronLink")
     ventana.geometry("1380x820")
     ventana.configure(bg=BG_MAIN)
+    ventana.protocol("WM_DELETE_WINDOW", cerrar_aplicacion)
 
     drone_base_img = cargar_icono_dron(size=60)
     home_icon_tk = crear_icono_home_pequeno(size=26)
@@ -1024,7 +1139,7 @@ def crear_ventana():
     ventana.bind("<KeyPress>", on_key_press)
 
     ventana.rowconfigure(0, weight=1)
-    ventana.columnconfigure(0, weight=0, minsize=450)
+    ventana.columnconfigure(0, weight=0, minsize=460)
     ventana.columnconfigure(1, weight=1)
 
     # ================= PANEL IZQUIERDO =================
@@ -1169,8 +1284,12 @@ def crear_ventana():
 
     telemetryFrame = tk.LabelFrame(leftPanel, text="Datos en Vivo", bg=BG_PANEL, fg=FG_MUTED, padx=4, pady=4)
     telemetryFrame.grid(row=9, column=0, columnspan=2, pady=2, sticky="nsew")
-    for i in range(3):
-        telemetryFrame.columnconfigure(i, weight=1)
+
+    style = ttk.Style(ventana)
+    style.configure("Telemetry.TNotebook", background=BG_PANEL, borderwidth=0)
+    style.configure("Telemetry.TNotebook.Tab", padding=(8, 3))
+    telemetryTabs = ttk.Notebook(telemetryFrame, style="Telemetry.TNotebook")
+    telemetryTabs.pack(fill=tk.BOTH, expand=True)
 
     def crear_celda_telem(parent, r, c, titulo):
         card = tk.Frame(parent, bg=BG_CARD, padx=4, pady=3)
@@ -1180,13 +1299,27 @@ def crear_ventana():
         lbl.pack()
         return lbl
 
-    altShowLbl = crear_celda_telem(telemetryFrame, 0, 0, "Altitud")
-    headingShowLbl = crear_celda_telem(telemetryFrame, 0, 1, "Heading")
-    speedShowLbl = crear_celda_telem(telemetryFrame, 0, 2, "Velocidad")
-    batShowLbl = crear_celda_telem(telemetryFrame, 1, 0, "Batería")
-    distHomeLbl = crear_celda_telem(telemetryFrame, 1, 1, "Dist. Home")
-    modeShowLbl = crear_celda_telem(telemetryFrame, 1, 2, "Modo")
+    telemetry_labels = {}
+    sections = (
+        ("Vuelo", (
+            ('alt', "Altitud relativa"), ('heading', "Heading"), ('groundSpeed', "Velocidad"),
+            ('distance_home', "Dist. Home"), ('flightMode', "Modo de vuelo"), ('state', "Estado DronLink"),
+        )),
+        ("Batería y GPS", (
+            ('battery_remaining', "Batería"), ('voltage_battery', "Tensión"), ('current_battery', "Corriente"),
+            ('power', "Potencia aprox."), ('lat', "Latitud"), ('lon', "Longitud"),
+        )),
+    )
+    for tab_title, fields in sections:
+        section = tk.Frame(telemetryTabs, bg=BG_PANEL)
+        telemetryTabs.add(section, text=tab_title)
+        for i in range(3):
+            section.columnconfigure(i, weight=1)
+        for i, (key, field_title) in enumerate(fields):
+            row, column = divmod(i, 3)
+            telemetry_labels[key] = crear_celda_telem(section, row, column, field_title)
 
+    # 5. Joystick Virtual + Distribución dinámica
     joystick = crear_joystick_virtual(leftPanel)
     compacto = None
 
@@ -1211,7 +1344,7 @@ def crear_ventana():
 
     leftPanel.bind("<Configure>", distribuir_paneles)
 
-    # ================= PANEL DERECHO (MAPA + TOOLBAR) =================
+    # ================= PANEL DERECHO (MAPA + TOOLBAR + VISTA LATERAL) =================
     rightPanel = tk.Frame(ventana, bg=BG_MAIN, padx=8, pady=8)
     rightPanel.grid(row=0, column=1, sticky="nsew")
     rightPanel.rowconfigure(1, weight=1)
@@ -1289,8 +1422,3 @@ def crear_ventana():
 if __name__ == "__main__":
     ventana = crear_ventana()
     ventana.mainloop()
-    if dron:
-        try:
-            dron.stop_sending_telemetry_info()
-        except Exception:
-            pass

@@ -7,7 +7,6 @@
     <list default="true" id="ad13557a-bc40-4667-a076-b3f5c03cd602" name="Changes" comment="">
       <change beforePath="$PROJECT_DIR$/.idea/workspace.xml" beforeDir="false" afterPath="$PROJECT_DIR$/.idea/workspace.xml" afterDir="false" />
       <change beforePath="$PROJECT_DIR$/demostradores/DashboardG3.py" beforeDir="false" afterPath="$PROJECT_DIR$/demostradores/DashboardG3.py" afterDir="false" />
-      <change beforePath="$PROJECT_DIR$/dronLink/modules/dron_heading.py" beforeDir="false" afterPath="$PROJECT_DIR$/dronLink/modules/dron_heading.py" afterDir="false" />
     </list>
     <option name="SHOW_DIALOG" value="false" />
     <option name="HIGHLIGHT_CONFLICTS" value="true" />
