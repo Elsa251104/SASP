@@ -31,6 +31,7 @@ map_widget = None
 vista_lateral = None
 drone_base_img = None
 home_icon_tk = None
+wp_icon_tk = None
 celdas_bateria = None
 voltaje_filtrado = None
 
@@ -181,6 +182,17 @@ def crear_icono_home_pequeno(size=26):
     th = bbox[3] - bbox[1]
     draw.text(((size - tw) / 2, (size - th) / 2 - 1), "H", fill="white", font=font)
 
+    return ImageTk.PhotoImage(img)
+
+
+def crear_icono_waypoint(size=18):
+    """Crea un icono circular compacto para los waypoints en el mapa."""
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    draw.ellipse([1, 1, size - 2, size - 2], fill=ACCENT_YELLOW, outline="#3E2723", width=2)
+    r_centro = max(2, size // 6)
+    cx = size // 2
+    draw.ellipse([cx - r_centro, cx - r_centro, cx + r_centro, cx + r_centro], fill="#3E2723")
     return ImageTk.PhotoImage(img)
 
 
@@ -353,6 +365,7 @@ def update_ui_telemetry(telemetry_info):
             drone_marker.delete()
             drone_marker = None
 
+
 def showTelemetryInfo(telemetry_info):
     try:
         if ventana and ventana.winfo_exists():
@@ -368,15 +381,32 @@ def dron_conectado():
 def posicion_reciente():
     if not dron_conectado():
         return None
-    snapshot = dron.position_snapshot
-    if snapshot is None:
-        return None
-    lat, lon, recibido = snapshot
-    edad = time.monotonic() - recibido
-    if not (0 <= edad <= 2 and -90 <= lat <= 90 and -180 <= lon <= 180
-            and (lat != 0 or lon != 0)):
-        return None
-    return lat, lon
+    snapshot = getattr(dron, 'position_snapshot', None)
+    if snapshot is not None:
+        lat, lon, recibido = snapshot
+        edad = time.monotonic() - recibido
+        if (0 <= edad <= 2 and -90 <= lat <= 90 and -180 <= lon <= 180
+                and (lat != 0 or lon != 0)):
+            return lat, lon
+    if current_drone_coords is not None:
+        lat, lon = current_drone_coords
+        if -90 <= lat <= 90 and -180 <= lon <= 180 and (lat != 0 or lon != 0):
+            return lat, lon
+    return None
+
+
+def dron_en_vuelo():
+    """Comprueba si el dron ya está armado y en el aire."""
+    if not dron_conectado():
+        return False
+    if getattr(dron, 'state', None) == 'flying':
+        return True
+    veh = getattr(dron, 'vehicle', None)
+    if veh is not None:
+        pos = veh.messages.get('GLOBAL_POSITION_INT')
+        if veh.motors_armed() and pos is not None and getattr(pos, 'relative_alt', 0) > 1000:
+            return True
+    return False
 
 
 # --- ACCIONES DE VUELO ---
@@ -680,7 +710,7 @@ def toggle_modo_mision():
 
 
 def redibujar_waypoints():
-    """Reconstruye los marcadores numerados, la línea amarilla y los botones tras añadir o borrar un WP."""
+    """Reconstruye los marcadores compactos, la línea amarilla y los botones tras añadir o borrar un WP."""
     global waypoint_markers, mission_path, figura_mision, figura_centro
 
     for mk in waypoint_markers:
@@ -694,10 +724,12 @@ def redibujar_waypoints():
     for idx, (lat, lon) in enumerate(waypoints_coords):
         num = idx + 1
         mk = map_widget.set_marker(
-            lat, lon, text=f"WP {num}",
-            marker_color_circle=ACCENT_YELLOW,
-            marker_color_outside="#B28704",
-            text_color="black"
+            lat, lon,
+            text=f"WP {num}",
+            icon=wp_icon_tk,
+            icon_anchor="center",
+            font=("Segoe UI", 8, "bold"),
+            text_color=ACCENT_YELLOW
         )
         waypoint_markers.append(mk)
 
@@ -793,9 +825,27 @@ def generar_figura():
     statusLbl.config(text=f"{figura_mision}: revisa la ruta antes de ejecutar", fg=ACCENT_YELLOW)
 
 
-def ejecutar_figura_en_hilo(flight_plan):
+def _volar_waypoints_en_vuelo(lista_wps):
+    """Recorre los puntos de la figura en vuelo sin aterrizar ni hacer RTL al terminar."""
+    if hasattr(dron, 'goto'):
+        goto_fn = dron.goto
+    elif hasattr(dron, 'goTo'):
+        goto_fn = dron.goTo
+    else:
+        raise RuntimeError("Tu versión de dronLink no expone goto() para ejecutar figuras en el aire.")
+
+    for wp in lista_wps:
+        if hasattr(dron, '_stopGo'):
+            dron._stopGo()
+        goto_fn(wp['lat'], wp['lon'], wp['alt'], blocking=True)
+
+
+def ejecutar_figura_en_hilo(flight_plan, en_aire):
     try:
-        dron.executeFlightPlan(flight_plan, blocking=True)
+        if en_aire:
+            _volar_waypoints_en_vuelo(flight_plan['waypoints'])
+        else:
+            dron.executeFlightPlan(flight_plan, blocking=True)
     except Exception as error:
         logging.exception("Error durante la misión de figura")
         ventana.after(0, terminar_figura, str(error))
@@ -825,7 +875,8 @@ def ejecutar_mision():
         messagebox.showinfo("Aviso", "Conecta el dron antes de ejecutar una misión.")
         return
 
-    alt_mision = 5 if figura_mision else (round(current_alt, 1) if current_alt >= 2 else 5.0)
+    en_aire = dron_en_vuelo()
+    alt_mision = round(current_alt, 1) if (en_aire and current_alt >= 2) else 5.0
     lista_wps = [{'lat': lat, 'lon': lon, 'alt': alt_mision} for lat, lon in waypoints_coords]
     flight_plan_dict = {
         'takeOffAlt': alt_mision,
@@ -837,29 +888,40 @@ def ejecutar_mision():
         if posicion is None:
             messagebox.showwarning("Posición no disponible", "Es necesaria una posición reciente para ejecutar.")
             return
-        if figura_centro is None or calcular_distancia_metros(*figura_centro, *posicion) > 2:
+        if figura_centro is None or calcular_distancia_metros(*figura_centro, *posicion) > 3:
             messagebox.showwarning("Posición cambiada", "El dron se ha desplazado. Previsualiza de nuevo la figura.")
             return
-        if dron.state != 'connected':
-            messagebox.showwarning("Dron no disponible",
-                                   "La misión de figura requiere el dron conectado y en tierra, sin armar.")
-            return
-        if not messagebox.askyesno(
-                "Confirmar vuelo",
+
+        if en_aire:
+            aviso_vuelo = (
+                f"El dron volará {len(lista_wps)} puntos a {alt_mision} m de altitud "
+                "y permanecerá en vuelo estacionario al terminar.\n\n"
+            )
+        else:
+            aviso_vuelo = (
                 f"Se armará y despegará el dron hasta {alt_mision} m, "
                 f"volará {len(lista_wps)} puntos y regresará a casa (RTL).\n\n"
-                "El trayecto hacia el primer punto y el retorno no están dibujados. "
+            )
+
+        if not messagebox.askyesno(
+                "Confirmar vuelo",
+                aviso_vuelo +
                 "Comprueba la posición, el espacio libre, los obstáculos y los límites de vuelo. "
                 "No se verifican automáticamente.\n\n¿Deseas continuar?"):
             return
+
         posicion = posicion_reciente()
-        if (posicion is None or dron.state != 'connected'
-                or calcular_distancia_metros(*figura_centro, *posicion) > 2):
+        if posicion is None or calcular_distancia_metros(*figura_centro, *posicion) > 3:
             messagebox.showwarning("Estado cambiado", "Comprueba la conexión y la posición antes de ejecutar.")
             return
+
         try:
             figura_en_ejecucion = True
-            threading.Thread(target=ejecutar_figura_en_hilo, args=(flight_plan_dict,), daemon=True).start()
+            threading.Thread(
+                target=ejecutar_figura_en_hilo,
+                args=(flight_plan_dict, en_aire),
+                daemon=True
+            ).start()
         except Exception as error:
             figura_en_ejecucion = False
             logging.exception("No se pudo iniciar la misión de figura")
@@ -1255,7 +1317,7 @@ def cerrar_aplicacion():
 
 # --- INTERFAZ PRINCIPAL ---
 def crear_ventana():
-    global dron, ventana, map_widget, drone_base_img, home_icon_tk, vista_lateral
+    global dron, ventana, map_widget, drone_base_img, home_icon_tk, wp_icon_tk, vista_lateral
     global connectBtn, armBtn, takeOffBtn, landBtn, RTLBtn, statusLbl
     global gradesSldr, speedSldr, StartTelemBtn, StopTelemBtn
     global telemetry_labels
@@ -1272,6 +1334,7 @@ def crear_ventana():
 
     drone_base_img = cargar_icono_dron(size=60)
     home_icon_tk = crear_icono_home_pequeno(size=26)
+    wp_icon_tk = crear_icono_waypoint(size=18)
 
     ventana.bind("<KeyPress>", on_key_press)
 
