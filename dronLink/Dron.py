@@ -19,6 +19,7 @@ class Dron(object):
         self.verbose = verbose
         self.lat = 0
         self.lon = 0
+        self.position_snapshot = None
         self.alt = 0
         self.groundSpeed = 0
         self.voltage_battery = 0

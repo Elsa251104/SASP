@@ -197,6 +197,33 @@ En este repositorio se proporcionan cuatro aplicaciones que demuestran el uso de
 
 Los tres demostradores trabajan con el simulador SITL. Para trabajar con el dron real únicamente se necesita cambiar el string de conexión que se le pasa como parámetro al método connect.     
     
+### Figuras en DashboardG3
+
+En DashboardG3, selecciona **Rectángulo**, **Triángulo**, **Círculo** o
+**Estrella**, indica un radio de 2 a 50 m y pulsa **Previsualizar figura**.
+El radio es la distancia máxima del centro a los vértices; el círculo se
+aproxima mediante 16 tramos rectos. La figura se centra en la última posición
+reciente del dron y aparece como waypoints editables. Si ya hay una misión,
+se pide permiso antes de reemplazarla. Generarla no inicia el vuelo.
+
+Para ejecutarla, el dron debe estar conectado, en tierra y sin armar. Al pulsar
+**Ejecutar Misión** aparece una confirmación: el plan arma el dron, despega a
+5 m de altitud relativa, recorre los puntos y termina con un retorno a casa
+(RTL). La línea del mapa representa la figura, no el trayecto hacia el primer
+punto ni el recorrido RTL. El cierre de la figura repite el primer waypoint.
+
+La aplicación exige una posición recibida en los últimos dos segundos y que
+el dron no se haya desplazado más de 2 m desde la previsualización, pero
+no comprueba la calidad del GPS, obstáculos, geofences, restricciones de vuelo
+ni que la ruta de retorno esté despejada. Revísalos antes de volar y prueba
+primero en SITL. La funcionalidad no se ha validado con un dron real.
+
+Para ejecutar las pruebas sin conectar un vehículo:
+
+```powershell
+python -B -m unittest demostradores.test_figuras
+```
+
 ### Dashboard con comunicación directa
 Se trata de una aplicación que presenta al usuario una interfaz basada en botones que permiten realizar las operaciones básicas de control del dron (conectar, armar, despegar, navegar en diferentes direcciones, aterrizar, etc.). Utiliza el modo de comunicación directa. Por tanto, es la propia aplicación la que usa la clase Dron para comunicarse con el dron a través de la radio de telemetría.      
    
